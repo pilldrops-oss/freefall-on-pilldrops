@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "Freefall",
-  "short_name": "Freefall",
-  "description": "Talk to your Freefall agents on PillDrops: they work on your GitHub repositories and their own cloud desktop while you watch.",
+  "name": "Drop",
+  "short_name": "Drop",
+  "description": "Drop, by PillDrops: talk to agents that work on your GitHub repositories and their own cloud desktop while you watch.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

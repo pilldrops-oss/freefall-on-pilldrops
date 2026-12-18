@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Freefall Control</title>
-<meta name="description" content="Talk to your Freefall agents on PillDrops: they work on your GitHub repositories and their own cloud desktop while you watch.">
+<title>Drop</title>
+<meta name="description" content="Drop, by PillDrops: talk to agents that work on your GitHub repositories and their own cloud desktop while you watch.">
 <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1a1816" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Freefall">
-<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Drop">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -164,6 +164,8 @@
   .vbar[data-v=speaking] .orb { animation: talk 1s ease-in-out infinite, glow 1.3s ease-out infinite; cursor: pointer; }
   .vbar[data-v=needs] { box-shadow: 0 0 0 2px #f2c46d, 0 22px 46px -22px rgba(43,40,36,.6); }
   .vbar[data-v=needs] .orb { --c1: #fff0c9; --c2: #f2c46d; --c3: #b8862a; animation: glowA 1.6s ease-out infinite; }
+  .vbar[data-v=key] .orb { --c1: #f6d3cb; --c2: #d9806b; --c3: #9c4a38; }
+  .vbar[data-v=key] .vlabel { color: #f0a99a; }
   .vbar[data-v=ready] .orb { --c1: #8d877e; --c2: #5e5953; --c3: #3d3833; }
   .wave { display: flex; align-items: center; gap: 3px; height: 30px; flex: none; }
   .wave i { width: 4px; height: 26px; border-radius: 2px; background: #5e5953; transform: scaleY(.25); transform-origin: center; transition: transform .2s, background .3s; }
@@ -374,7 +376,7 @@
   .toast { padding: 12px 16px; border-radius: 16px; background: var(--bar); color: var(--on-bar); box-shadow: var(--shadow); font-size: 14px; animation: pop .3s var(--ease) both; }
   .toast.err { background: var(--bad); color: #fff; }
   .toast.out { opacity: 0; transform: translateY(-6px); transition: opacity .25s, transform .25s; }
-  .updatebar { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 18px; border-radius: 999px; background: var(--bar); color: var(--on-bar);
+  .updatebar { position: fixed; right: 18px; top: 14px; z-index: 60; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 18px; border-radius: 999px; background: var(--bar); color: var(--on-bar);
     box-shadow: var(--shadow); font-size: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; animation: rise .4s var(--ease) both; }
   .updatebar .btn { background: var(--peach); color: #2b2824; }
   .updatebar .btn.ghost { background: transparent; color: var(--bar-muted); }
@@ -384,6 +386,135 @@
   label.pick:first-child { border-top: 0; }
   label.pick input { margin-top: 3px; }
   video.pip-source { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+  /* Shared bits for onboarding and Connections */
+  .grow { flex: 1; min-width: 0; }
+  .bad { color: var(--bad); }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand .hero-orb { width: 26px; height: 26px; margin: 0; animation: none; }
+  .dot-red { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-left: 6px; }
+  .nav-foot .btn.on { color: var(--text); background: var(--surface-2); }
+  .logo { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
+  .logo svg.i { width: 20px; height: 20px; }
+  .t-peach { background: var(--accent-weak); color: var(--accent); } .t-ink { background: #2f2b27; color: #fbf7f2; } .t-green { background: var(--ok-weak); color: var(--ok); }
+  .t-violet { background: #ecebf6; color: #6a6fbf; } .t-sand { background: var(--surface-2); color: var(--muted); }
+  .alert { display: flex; align-items: center; gap: 12px; background: var(--bad-weak); color: var(--bad); border-radius: 16px; padding: 12px 16px; font-size: 14px; animation: rise .3s var(--ease) both; }
+  .alert b { color: inherit; }
+  .agent-alert { margin: 0 28px 8px; }
+  @media (max-width: 900px) { .agent-alert { margin: 0 12px 8px; } }
+  .conn-status { margin-top: 10px; border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+  .conn-status.ok { background: var(--ok-weak); color: var(--ok); }
+  .conn-status.err { background: var(--bad-weak); color: var(--bad); }
+  .conn-status.wait { background: var(--surface-2); color: var(--muted); }
+  .conn-status.wait::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 8px; vertical-align: -1px; border-radius: 50%; border: 2px solid var(--surface-3); border-top-color: var(--peach); animation: spin .9s linear infinite; }
+
+  /* The connect sheet and the start checklist */
+  dialog.conn { width: min(560px, calc(100vw - 24px)); }
+  .conn-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .conn-head h2 { margin: 0; }
+  .seg { display: flex; gap: 2px; padding: 4px; background: var(--surface-2); border-radius: 14px; }
+  .seg button { flex: 1; border: 0; background: none; padding: 8px 12px; border-radius: 10px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; transition: background .2s, color .2s; }
+  .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+  dialog.conn .seg { margin-bottom: 16px; }
+  .conn-step { display: flex; align-items: center; gap: 12px; padding: 8px 0; font-size: 15px; }
+  .conn-step.top { align-items: flex-start; }
+  .conn-step .n { width: 26px; height: 26px; border-radius: 50%; background: #2f2b27; color: #fbf7f2; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; }
+  .conn-step input + input, .conn-step input + .conn-status + input { margin-top: 8px; }
+  .conn-sub { background: var(--surface-2); border-radius: 16px; padding: 16px 18px; font-size: 14.5px; }
+  .conn-sub p { margin: 6px 0 0; color: var(--muted); }
+  .checklist { display: grid; }
+  .check-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); font-size: 15px; }
+  .check-row:first-child { border-top: 0; }
+  .mark { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 700; }
+  .mark svg.i { width: 13px; height: 13px; stroke-width: 3; }
+  .m-y { background: var(--ok); color: #fff; } .m-x { background: var(--bad); color: #fff; } .m-o { background: var(--surface-2); }
+  .m-now { border: 2.5px solid var(--surface-3); border-top-color: var(--peach); animation: spin .9s linear infinite; }
+  .picks { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px 36px; }
+  .pick-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-2); border-radius: 999px; padding: 6px 12px; font: 12.5px ui-monospace, monospace; cursor: pointer; }
+  .pick-chip input { width: 15px; height: 15px; }
+  dialog .actions .grow, .ob-card .actions .grow { text-align: left; }
+
+  /* Connections page */
+  .conn-page { max-width: 920px; }
+  .conn-body h4 { margin: 22px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .conn-body .alert { margin-top: 4px; }
+  .conn-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 18px; animation: rise .3s var(--ease) both; }
+  .conn-row b { font-weight: 600; }
+  .conn-row .row { gap: 8px; }
+  .muted-row { box-shadow: inset 0 0 0 1.5px var(--border); }
+  .conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .conn-mini { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 0; border-radius: 16px; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: transform .2s var(--ease), box-shadow .2s; }
+  .conn-mini:hover { transform: translateY(-2px); }
+  .conn-mini .logo { width: 34px; height: 34px; font-size: 12px; }
+  .conn-mini .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .go { font-size: 13px; font-weight: 600; color: var(--accent); flex: none; }
+  .go.on { color: var(--ok); }
+  .conn-body > .chips span { font-size: 12.5px; }
+
+  /* Onboarding */
+  .ob { min-height: 100%; display: flex; flex-direction: column; padding: 24px 36px; animation: fade .3s both; }
+  .ob-top { display: flex; align-items: center; gap: 16px; }
+  .ob-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; min-width: 150px; }
+  .ob-brand .hero-orb { width: 26px; height: 26px; margin: 0; animation: none; }
+  .ob-top > :last-child { min-width: 150px; text-align: right; }
+  .ob-steps { flex: 1; display: flex; justify-content: center; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .ob-step { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 13px; color: var(--muted); }
+  .ob-step i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; background: var(--surface-3); color: var(--muted); }
+  .ob-step.done i { background: var(--ok); color: #fff; }
+  .ob-step.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .ob-step.on i { background: #2f2b27; color: #fbf7f2; }
+  .ob-line { width: 16px; height: 1px; background: var(--surface-3); }
+  .ob-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 28px 0; }
+  .ob-hero { max-width: 860px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .ob-hero > * { animation: rise .5s var(--ease) both; }
+  .ob-hero h1 { font-size: clamp(30px, 5vw, 44px); letter-spacing: -.03em; line-height: 1.1; margin: 16px 0 0; }
+  .ob-hero p { font-size: 18px; max-width: 620px; margin: 0; }
+  .ob-features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 24px; text-align: left; }
+  .ob-feature { padding: 20px; display: grid; gap: 6px; }
+  .ob-feature:nth-child(2) { animation-delay: .08s; } .ob-feature:nth-child(3) { animation-delay: .16s; }
+  .ob-feature b { margin-top: 6px; font-size: 16px; font-weight: 600; }
+  .ob-card { width: min(640px, 100%); padding: 34px 38px; animation: rise .4s var(--ease) both; }
+  .ob-card h2 { font-size: 28px; letter-spacing: -.02em; margin: 0 0 6px; }
+  .ob-card > p { margin: 0 0 18px; }
+  .ob-card .actions { display: flex; align-items: center; gap: 8px; margin-top: 22px; }
+  .ob-voice-test { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 10px 0 8px; }
+  .ob-orb { width: 110px; height: 110px; border-radius: 50%; border: 0; cursor: pointer; color: #fff; display: grid; place-items: center;
+    background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.8), transparent 30%), radial-gradient(circle at 50% 60%, #ffe1d3, var(--peach) 55%, #c96a4b); animation: glow 2.4s ease-out infinite; }
+  .ob-orb svg.i { width: 30px; height: 30px; }
+  .ob-orb.on { background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.8), transparent 30%), radial-gradient(circle at 50% 60%, #d9f5e4, #6ec896 55%, #2f7d57); animation: glowG 1.4s ease-out infinite; }
+  .ob-meter { display: flex; gap: 4px; align-items: center; height: 34px; }
+  .ob-meter i { width: 5px; height: 32px; border-radius: 3px; background: #8fdcb0; transform: scaleY(calc(.15 + var(--lvl, 0) * .85)); transition: transform .08s linear; }
+  .ob-meter i:nth-child(even) { transform: scaleY(calc(.15 + var(--lvl, 0) * .6)); }
+  .ob-heard { font-size: 19px; font-weight: 600; min-height: 1.4em; text-align: center; }
+  .ob-voice-test .conn-status { margin-top: 0; }
+  .ob-voices { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .ob-voice { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 999px; padding: 9px 14px; background: var(--surface-2); color: inherit; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .ob-voice.on { background: #2f2b27; color: #fbf7f2; }
+  .ob-voice svg.i { width: 15px; height: 15px; }
+  .ob-agent-line { margin-top: 16px; text-align: center; font-size: 13px; color: var(--muted); }
+  .ob-start { width: 100%; display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; justify-content: center; }
+  .ob-start .ob-card { width: min(560px, 100%); }
+  .ob-bar { height: 8px; border-radius: 999px; background: var(--surface-2); margin: 22px 0 14px; overflow: hidden; }
+  .ob-fill { height: 100%; width: 8%; border-radius: 999px; background: linear-gradient(90deg, var(--peach-soft), var(--peach), var(--peach-soft)) 0 0 / 200% 100%; animation: shimmer 1.6s linear infinite; transition: width .6s var(--ease); }
+  .ob-side { width: min(360px, 100%); display: grid; gap: 14px; }
+  .ob-say { background: var(--bg); border-radius: 14px; padding: 10px 14px; margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .ob-install { display: flex; align-items: center; gap: 12px; background: #2f2b27; color: #fbf7f2; border-radius: 22px; padding: 18px 20px; }
+  .ob-install .btn { background: var(--peach); color: #2b2824; }
+  @media (max-width: 900px) {
+    .ob { padding: 16px 14px; }
+    .ob-step:not(.on) { font-size: 0; gap: 0; padding: 4px; }
+    .ob-line { width: 6px; }
+    .ob-brand, .ob-top > :last-child { min-width: 0; }
+    .ob-features { grid-template-columns: 1fr; }
+    .ob-card { padding: 24px 20px; }
+  }
+
+  /* First-use tour */
+  .tour { position: fixed; inset: 0; z-index: 70; }
+  .tour-spot { position: fixed; border-radius: 26px; box-shadow: 0 0 0 3px var(--peach), 0 0 0 9999px rgba(30,26,22,.58); transition: all .35s var(--ease); pointer-events: none; }
+  .tour-tip { position: fixed; background: var(--surface); color: var(--text); border-radius: 18px; padding: 16px 18px; box-shadow: 0 20px 40px -16px rgba(0,0,0,.45); font-size: 14px; animation: pop .3s var(--ease) both; }
+  .tour-tip p { margin: 6px 0 12px; line-height: 1.45; }
+  .tour-n { width: 22px; height: 22px; border-radius: 50%; background: var(--peach); color: #2b2824; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; }
   ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .22s; }
 </style>
 </head>
@@ -391,12 +522,13 @@
 <div class="shell">
   <aside class="sidebar" id="sidebar" aria-label="Agents">
     <div class="side-top">
-      <div class="brand">freefall</div>
+      <div class="brand"><span class="hero-orb"></span>Drop</div>
       <button class="btn ink round" id="newBtn" type="button" title="New agent" aria-label="New agent"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
     <nav class="nav" id="nav"></nav>
     <div class="nav-foot">
       <button class="btn ghost install-btn" type="button" hidden><svg class="i"><use href="#i-download"/></svg> Install app</button>
+      <a class="btn ghost needs-api" id="connBtn" href="#connections">Connections<span class="dot-red" id="connDot" hidden></span></a>
       <button class="btn ghost" id="helpBtn" type="button">Help</button>
       <button class="btn ghost" id="settingsBtn" type="button">Settings</button>
       <button class="btn ghost version" id="versionBtn" type="button" title="Check for updates"></button>
@@ -406,7 +538,7 @@
   <main>
     <div class="mobilebar">
       <button class="btn icon ghost" id="menuBtn" type="button" aria-label="Show agents"><svg class="i"><use href="#i-menu"/></svg></button>
-      <div class="titles"><div class="title" id="mobileTitle">freefall</div><div id="mobilePill"></div></div>
+      <div class="titles"><div class="title" id="mobileTitle">Drop</div><div id="mobilePill"></div></div>
       <span id="mobileActions"></span>
     </div>
     <div id="view"></div>
@@ -473,8 +605,8 @@
 </dialog>
 
 <dialog id="dlgInstall">
-  <h2>Install Freefall</h2>
-  <p class="muted">In Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>. Freefall then opens full screen from your home screen, like any app.</p>
+  <h2>Install Drop</h2>
+  <p class="muted">In Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>. Drop then opens full screen from your home screen, like any app.</p>
   <div class="actions"><button class="btn primary" type="button" data-close>Got it</button></div>
 </dialog>
 
@@ -491,20 +623,7 @@
   <div class="actions"><button class="btn danger" type="button" id="signOut">Sign out</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>
 </dialog>
 
-<dialog id="dlgNew">
-  <h2>Start an agent</h2>
-  <p class="small muted">Pick the keys from your PillDrops vault it may use. It gets them by name; their values never pass through this app. Add keys in the <a href="https://pilldrops.com/dashboard/#/vault" target="_blank" rel="noopener">vault</a>.</p>
-  <div id="newList"></div>
-  <div class="actions"><button class="btn" type="button" id="newCancel">Cancel</button><button class="btn primary" type="button" id="newStart">Start agent</button></div>
-</dialog>
 
-<dialog id="dlgKey">
-  <h2>Model key for new agents</h2>
-  <p class="small muted">Agents need an Anthropic API key. It is saved sealed in your PillDrops vault as <code>ANTHROPIC_API_KEY</code>: agents get it by name and it cannot be read back.</p>
-  <input id="anthropicKey" type="password" autocomplete="off" placeholder="sk-ant-…" aria-label="Anthropic API key">
-  <p id="keyError" class="small" style="color: var(--bad)"></p>
-  <div class="actions"><button class="btn" type="button" id="keyCancel">Cancel</button><button class="btn primary" type="button" id="keySave">Save and start</button></div>
-</dialog>
 
 <dialog id="dlgRec">
   <h2>Recordings</h2>

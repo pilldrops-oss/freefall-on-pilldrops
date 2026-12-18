@@ -11,14 +11,16 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 3. Click **Create sandbox**. The first start installs Freefall in about a minute.
 4. Open the **Preview** tab: the control panel shows the desktop live next to the controls.
 
-## Freefall Control app
+## The Drop app
 
-**https://freefall.pilldrops.com** is an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
+**https://drop.pilldrops.com** is Drop, by PillDrops: an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
 
+- **A guided start**: the first visit walks you through it: connect your PillDrops account, check the keys your agent needs, test your microphone and pick a voice (while the agent boots in the background), then a short tour of the screen.
+- **Connections**: see what your agents can use and fix it in place. Claude (Anthropic) and GitHub keys are tested before they are saved; stored Claude keys are checked by PillDrops without being read back. OpenAI, OpenRouter, Slack, Vercel, AWS or any other key can be added; all are saved sealed in your PillDrops vault. If an agent reports that the Claude key stopped working, the agent page and Connections say so, with a Fix button. A Claude Pro or Max subscription login is not offered, since Anthropic only allows it inside Claude Code.
 - **Chat first, voice always on**: agents are cards with a live thumbnail on the left; the conversation is in the middle, with each run of steps folded into one "Worked · N steps" card; a floating voice bar at the bottom shows the orb, a waveform, and what it hears, says or is doing (Type and Mute buttons beside it). The live screen and the desktop jobs (up next and done) sit on the right; on a phone the screen is a mini player over the chat.
 - **Talk to it like an assistant**: speaker mode is on by default. The microphone stays open (with echo cancellation), the agent transcribes you with Whisper and answers in a natural Kokoro voice, both running inside the agent with no extra key. Talk over it to interrupt. Replies are short: what it is doing, the result, or what it needs. Say "stop" to stop it, "stop listening" to turn voice off. Until the voice is ready (about a minute after a new agent starts), the browser's voice stands in.
 - **It decides how to do each job**: a Claude assistant in each agent runs commands in its sandbox (files, code, tests, installs, git, the GitHub CLI), hands graphical work to Freefall on the desktop, and looks at the screen when you ask about it.
-- **GitHub and other keys**: **New agent** asks which keys from your PillDrops vault to attach (GitHub tokens are ticked by default). With a GitHub token it can clone your repositories, change code, push and open pull requests, without asking first, and it tells you what it did.
+- **GitHub and other keys**: **New agent** shows a checklist first: Claude (needed), GitHub (optional) and any other vault keys to give this agent; Start stays off until Claude works. With a GitHub token it can clone your repositories, change code, push and open pull requests, without asking first, and it tells you what it did.
 - **Many agents at once**: **All agents** shows every agent's live screen, status and current step side by side. Give a task to one agent, or to "any free agent" and the idlest one takes it.
 - **Talk, type, queue**: just talk, or type. Desktop jobs given while one runs wait in its queue; remove one with ×, or clear the queue.
 - **Status at a glance**: each task shows as a card (running, queued, done, stopped) with its time, its steps and Freefall's summary. Ask "status" for an instant spoken answer.
@@ -31,7 +33,7 @@ It asks once for a PillDrops API key, which stays in that browser and is only se
 
 ## The agent's own page
 
-Each agent's **Preview** tab (port 8080) shows the same app as freefall.pilldrops.com, set to drive that one agent: the chat, the voice bar, the live screen, desktop jobs, recording and picture-in-picture. It needs no PillDrops key because the preview link already signs you in; starting, deleting and taking over agents stay in the main app.
+Each agent's **Preview** tab (port 8080) shows the same app as drop.pilldrops.com, set to drive that one agent: the chat, the voice bar, the live screen, desktop jobs, recording and picture-in-picture. It needs no PillDrops key because the preview link already signs you in; starting, deleting and taking over agents stay in the main app.
 
 The page lets whoever opens it control the desktop, so it stays behind the sandbox's access link. Do not make this sandbox public.
 

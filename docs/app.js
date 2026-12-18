@@ -1,4 +1,4 @@
-// Freefall Control: runs and drives Freefall agents on PillDrops.
+// Drop: runs and drives agents on PillDrops. Each one runs Freefall, the open-source computer-use agent.
 // Each agent is a PillDrops desktop sandbox running this repo's control panel
 // (panel/panel.py). The PillDrops API key stays in this browser and goes only to
 // the PillDrops API; each agent is reached with a short-lived access token.
@@ -259,7 +259,10 @@ class Agent {
         this.addLog(e.text, 'say')
         if (live) speakFor(this, e.text)
         break
-      case 'error': this.addLog('error: ' + (e.message || e.code), 'err'); break
+      case 'error':
+        this.addLog('error: ' + (e.message || e.code), 'err')
+        if (live) noteKeyProblem(`${e.code} ${e.message}`)
+        break
       case 'log': this.addLog(e.text.replace(/^confirm true: /, 'approved: '), 'sys'); break
       case 'recording':
         if (e.file && e.file !== this.recording) this.recSince = e.at || nowSec()
@@ -283,7 +286,10 @@ class Agent {
       case 'chat_state': this.thinking = e.busy; if (!e.busy) this.draft = null; break
       case 'chat_user': this.chat.push({ role: 'user', text: e.text }); break
       case 'chat_notice': this.chat.push({ role: 'notice', text: e.text }); break
-      case 'chat_error': this.chat.push({ role: 'error', text: e.message }); break
+      case 'chat_error':
+        this.chat.push({ role: 'error', text: e.message })
+        if (live) noteKeyProblem(e.message)
+        break
       case 'chat_tool': this.chat.push({ role: 'tool', tid: e.tid, name: e.name, input: e.input }); break
       case 'chat_tool_result': this.chat.push({ role: 'tool_result', tid: e.tid, ok: e.ok, output: e.output }); break
       case 'chat_delta': {
@@ -422,6 +428,7 @@ async function loadAgents() {
     }
     for (const [id, a] of agents) if (!ids.has(id)) { a.close(); agents.delete(id) }
     listError = ''
+    if (!vault.loaded) loadVault().then(() => checkStored(CLAUDE)).catch(() => {})
   } catch (e) {
     if (e.status === 401) { settings.key = ''; saveSettings(); return route() }
     listError = 'Could not load your agents: ' + e.message
@@ -436,88 +443,6 @@ function sortedAgents() {
 }
 
 // ---------------------------------------------------------------- actions
-
-async function newAgent() {
-  try {
-    const secrets = await api('/v1/secrets')
-    const names = (Array.isArray(secrets) ? secrets : secrets.secrets || []).map(s => s.name)
-    if (!names.includes('ANTHROPIC_API_KEY')) {
-      if (!await askForModelKey()) return
-      secrets.push({ name: 'ANTHROPIC_API_KEY' })
-    }
-    const attach = await pickSecrets(Array.isArray(secrets) ? secrets : secrets.secrets || [])
-    if (!attach) return
-    toast('Starting a new agent… it is ready in about a minute.')
-    const create = size => api('/v1/sandboxes', {
-      method: 'POST',
-      body: JSON.stringify({
-        template: 'desktop', name: 'freefall', ...size, storage_mb: 15360, timeout: 7200, port: PANEL_PORT,
-        setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
-      }),
-    })
-    // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent.
-    let sb
-    try {
-      sb = await create({ vcpu: 4, memory_mb: 8192 })
-    } catch (e) {
-      if (!/plan/i.test(e.message)) throw e
-      sb = await create({ vcpu: 2, memory_mb: 4096 })
-      toast('Your plan allows 2 vCPUs, so the voice will answer a little slower.')
-    }
-    if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
-    location.hash = 'agent=' + sb.id
-  } catch (e) {
-    toast('Could not start an agent: ' + e.message, true)
-  }
-}
-
-// Which vault keys the new agent gets, by name; the values never pass through this app.
-function pickSecrets(secrets) {
-  return new Promise(resolve => {
-    const d = $('dlgNew')
-    const looksGit = n => /git|github|^gh_/i.test(n)
-    const boxes = secrets.map(s => {
-      const required = s.name === 'ANTHROPIC_API_KEY'
-      const auto = s.auto_inject || s.autoInject
-      const on = required || auto || (settings.attach ? settings.attach.includes(s.name) : looksGit(s.name))
-      const box = h('input', { type: 'checkbox', checked: on, disabled: required || auto, value: s.name })
-      const note = required ? 'needed: the model key' : auto ? 'every sandbox gets this one' : looksGit(s.name) ? 'lets it use git and GitHub as you' : ''
-      return { box, row: h('label', { class: 'pick' }, box, h('span', {}, h('b', {}, s.name), note ? h('span', { class: 'small muted' }, ' · ' + note) : null)) }
-    })
-    $('newList').replaceChildren(...boxes.map(b => b.row))
-    $('newCancel').onclick = () => { d.close(); resolve(null) }
-    $('newStart').onclick = () => {
-      const picked = boxes.filter(b => b.box.checked && !b.box.disabled || b.box.value === 'ANTHROPIC_API_KEY').map(b => b.box.value)
-      settings.attach = picked
-      saveSettings()
-      d.close()
-      resolve(picked)
-    }
-    d.showModal()
-  })
-}
-
-function askForModelKey() {
-  return new Promise(resolve => {
-    const d = $('dlgKey')
-    $('keyError').textContent = ''
-    $('anthropicKey').value = ''
-    $('keyCancel').onclick = () => { d.close(); resolve(false) }
-    $('keySave').onclick = async () => {
-      const value = $('anthropicKey').value.trim()
-      if (!value) return ($('keyError').textContent = 'Paste the key first.')
-      try {
-        await api('/v1/secrets', { method: 'POST', body: JSON.stringify({ name: 'ANTHROPIC_API_KEY', value, secret: true }) })
-      } catch (e) {
-        return ($('keyError').textContent = 'Could not save it: ' + e.message)
-      }
-      $('anthropicKey').value = ''
-      d.close()
-      resolve(true)
-    }
-    d.showModal()
-  })
-}
 
 async function deleteAgent(agent) {
   if (!await confirmBox(`${agent.name} (${agent.id}) and its recordings are removed for good.`, 'Delete agent', true)) return
@@ -896,6 +821,7 @@ function barState(a) {
     const said = [...a.chat].reverse().find(c => c.role === 'user')
     return { kind: 'working', thinking: true, label: 'Thinking', line: said ? said.text : '', stop: true }
   }
+  if (a && health.claude?.ok === false) return { kind: 'key', label: 'Needs a key', line: 'Claude key rejected. Tap “Fix key”.' }
   const last = a?.chat.at(-1)
   if (last?.role === 'assistant' && /\?\s*$/.test(last.text)) return { kind: 'needs', label: 'Needs your answer', line: last.text }
   if (v.key === 'none') return { kind: 'ready', label: 'Ready', line: 'Type a message. Voice needs Chrome, Edge or Safari.' }
@@ -929,7 +855,7 @@ function voiceUi() {
         : [icon('mic'), h('span', { class: 'lbl' }, 'Start talking')]))
     }
   }
-  $('tapToTalk').hidden = !(voice.want && !voice.unlocked && (settings.key || LOCAL))
+  $('tapToTalk').hidden = !(voice.want && !voice.unlocked && (settings.key || LOCAL)) || !['agent', 'overview'].includes(view.name)
   if (pip?.talk) pip.talk.textContent = s.text
 }
 
@@ -987,12 +913,14 @@ let view = { name: 'none', id: null }
 let els = {} // elements of the mounted view
 
 function route() {
-  if (!settings.key && !LOCAL) return mount({ name: 'setup' })
+  if (!LOCAL && (!settings.key || onboardStep)) return mount({ name: 'onboard', id: settings.key ? onboardStep : onboardStep === 'connect' ? 'connect' : 'welcome' })
   if (!loadedOnce) { loadAgents(); return mount({ name: 'loading' }) }
+  if (location.hash === '#connections' && !LOCAL) return mount({ name: 'connections' })
   const m = location.hash.match(/^#agent=(sb-[\w-]+)$/)
   if (m && agents.has(m[1])) return mount({ name: 'agent', id: m[1] })
   if (m) { location.hash = 'all'; return }
-  if (!agents.size) return mount({ name: 'empty' })
+  if (agents.size && !settings.onboarded) { settings.onboarded = true; saveSettings() }
+  if (!agents.size) return settings.onboarded || LOCAL ? mount({ name: 'empty' }) : goStep('keys')
   if (location.hash !== '#all' && agents.size === 1) { location.hash = 'agent=' + agents.keys().next().value; return }
   mount({ name: 'overview' })
 }
@@ -1006,7 +934,7 @@ function mount(v) {
     els = {}
     composer = null
     closeSidebar()
-    $('view').replaceChildren(({ setup: setupView, loading: loadingView, empty: emptyView, overview: overviewView, agent: agentView })[v.name]())
+    $('view').replaceChildren(({ onboard: onboardView, connections: connectionsView, loading: loadingView, empty: emptyView, overview: overviewView, agent: agentView })[v.name]())
     renderNav()
     update()
     listenStart()
@@ -1028,7 +956,7 @@ function changed() {
     update()
   })
 }
-setInterval(() => { if (view.name === 'agent' || view.name === 'overview') update() }, 1000)
+setInterval(() => { if (['agent', 'overview', 'onboard', 'connections'].includes(view.name)) update() }, 1000)
 
 function pillFor(agent) {
   if (agent.thinking && !agent.active && agent.connected) return h('span', { class: 'pill s-thinking' }, h('span', { class: 'dot' }), 'Working')
@@ -1057,7 +985,7 @@ function renderNav() {
   const sig = JSON.stringify([view.name, view.id, !!settings.key, list.map(a => [a.id, a.name, a.status().key, a.thinking, agentLine(a)])])
   if (sig !== navSig) {
     navSig = sig
-    document.body.classList.toggle('signed-out', !settings.key && !LOCAL)
+    document.body.classList.toggle('signed-out', (!settings.key && !LOCAL) || view.name === 'onboard')
     const nav = $('nav')
     navImgs.clear()
     if (!settings.key && !LOCAL) return nav.replaceChildren()
@@ -1075,6 +1003,8 @@ function renderNav() {
       list.length ? null : h('p', { class: 'small muted', style: 'padding: 8px' }, 'No agents yet. Press + to start one.'),
     ].filter(Boolean))
   }
+  $('connDot').hidden = !needsYou()
+  $('connBtn').classList.toggle('on', view.name === 'connections')
   for (const [id, img] of navImgs) {
     const shot = agents.get(id)?.screen
     if (shot && img.src !== shot) img.src = shot
@@ -1088,7 +1018,7 @@ $('scrim').onclick = closeSidebar
 $('newBtn').onclick = newAgent
 $('helpBtn').onclick = () => $('dlgHelp').showModal()
 $('settingsBtn').onclick = () => {
-  $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open freefall.pilldrops.com to manage all your agents.` : settings.key ? `Signed in to ${apiBase()}. Your API key is stored in this browser only.` : 'Not signed in.'
+  $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open drop.pilldrops.com to manage all your agents.` : settings.key ? `Signed in to ${apiBase()}. Your API key is stored in this browser only.` : 'Not signed in.'
   $('setSpeak').checked = settings.speak
   $('setNotify').checked = settings.notify
   $('setVoice').value = settings.voiceName || 'af_heart'
@@ -1126,7 +1056,7 @@ const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platfo
 const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
 const canInstall = () => !installed() && (!!installPrompt || isIos)
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; installUi() })
-window.addEventListener('appinstalled', () => { installPrompt = null; installUi(); toast('Installed. Open Freefall from your apps.') })
+window.addEventListener('appinstalled', () => { installPrompt = null; installUi(); toast('Installed. Open Drop from your apps.') })
 function installUi() { for (const b of document.querySelectorAll('.install-btn')) b.hidden = !canInstall() }
 async function install() {
   if (!installPrompt) return $('dlgInstall').showModal()
@@ -1140,41 +1070,6 @@ function installButton(cls = 'btn lg') {
 }
 document.querySelector('.nav-foot .install-btn').onclick = install
 installUi()
-
-// Setup ------------------------------------------------------------------
-
-function setupView() {
-  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste your PillDrops API key', 'aria-label': 'PillDrops API key' })
-  const apiUrl = h('input', { type: 'url', placeholder: 'https://pilldrops.com', value: settings.api || '', 'aria-label': 'API URL' })
-  const err = h('p', { class: 'small', style: 'color: var(--bad); min-height: 1.5em; margin: 6px 0' })
-  const go = h('button', { class: 'btn primary lg block', type: 'submit' }, 'Sign in')
-  return h('div', { class: 'page' }, h('div', { class: 'hero' },
-    heroOrb(),
-    h('h1', {}, 'Talk to your agents'),
-    h('p', { class: 'muted' }, 'Each agent is a computer in the cloud. Tell it what you need: it works on your GitHub repositories and its own desktop, and you watch it happen.'),
-    h('form', { class: 'card pad', style: 'text-align:left; margin-top: 28px', onsubmit: async ev => {
-      ev.preventDefault()
-      if (!key.value.trim()) return (err.textContent = 'Paste an API key first.')
-      const before = { ...settings }
-      settings.key = key.value.trim()
-      settings.api = apiUrl.value.trim() || undefined
-      go.disabled = true
-      try {
-        await api('/v1/sandboxes')
-      } catch (e) {
-        settings = before
-        go.disabled = false
-        return (err.textContent = e.status === 401 ? 'That key was not accepted.' : 'Could not reach PillDrops: ' + e.message)
-      }
-      saveSettings()
-      route()
-    } },
-      h('label', { class: 'field' }, 'PillDrops API key'), key,
-      h('p', { class: 'small muted', style: 'margin: 8px 0 0' }, 'No key yet? ', h('a', { href: 'https://pilldrops.com/dashboard/#/keys', target: '_blank', rel: 'noopener' }, 'Create one in PillDrops'), '. It stays in this browser and is sent only to PillDrops.'),
-      err, go,
-      h('details', { class: 'small', style: 'margin-top:12px' }, h('summary', { class: 'muted' }, 'Self-hosted PillDrops'), h('label', { class: 'field' }, 'API URL'), apiUrl)),
-    h('div', { class: 'row center', style: 'margin-top: 16px' }, installButton('btn'))))
-}
 
 function heroOrb() {
   return h('div', { class: 'hero-orb' })
@@ -1324,6 +1219,7 @@ function agentView() {
   els.name = h('h1', { title: 'Rename', onclick: () => rename(a) })
   els.meta = h('span', { class: 'small muted' })
   els.chatBody = h('div', { class: 'chat-scroll' })
+  els.alert = h('div', { class: 'alert agent-alert', hidden: true })
 
   // The screen: a card on the right, and on a phone a mini player over the chat that opens it.
   const screen = () => {
@@ -1344,10 +1240,11 @@ function agentView() {
   els.jobsTitle = h('b')
   els.jobsToggle = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { els.jobsTab = els.jobsTab === 'jobs' ? 'log' : 'jobs'; els.sideSig = ''; update() } })
   els.sideBody = h('div', { class: 'jobs-scroll' })
+  if (settings.tourPending) setTimeout(() => { if (view.id === a.id && !document.querySelector('.tour')) startTour() }, 900)
   els.root = h('div', { class: 'agent' },
     h('div', { class: 'center' },
       h('div', { class: 'agent-head' }, els.name, els.meta, h('span', { class: 'spacer' }), els.stops[0], menu()),
-      els.mini, els.chatBody, vbarBox(input, composer.submit)),
+      els.alert, els.mini, els.chatBody, vbarBox(input, composer.submit)),
     h('div', { class: 'right' },
       h('button', { class: 'btn sm back', type: 'button', onclick: () => { els.pane = 'chat'; update() } }, icon('back'), 'Chat'),
       h('div', { class: 'card screen-card' }, els.big.root,
@@ -1387,6 +1284,14 @@ function updateAgent() {
   els.root.dataset.pane = els.pane
   els.jobsTitle.textContent = els.jobsTab === 'jobs' ? 'Desktop jobs' : 'Activity'
   els.jobsToggle.textContent = els.jobsTab === 'jobs' ? 'Activity' : 'Jobs'
+  const keyBad = health.claude?.ok === false
+  if (els.alert.hidden === keyBad || els.alertText !== health.claude?.text) {
+    els.alertText = health.claude?.text
+    els.alert.hidden = !keyBad
+    els.alert.replaceChildren(h('div', { class: 'grow' }, h('b', {}, 'Can’t reach Claude. '), `Anthropic rejected the key (${health.claude?.text || 'error'}). Your agent can’t answer until it’s fixed.`),
+      LOCAL ? h('span', { class: 'small' }, 'Fix it in drop.pilldrops.com → Connections.')
+        : h('button', { class: 'btn sm ink', type: 'button', onclick: () => openConnect(CLAUDE).then(ok => ok && toast('Saved. Start a new agent to use the new key.')) }, 'Fix key'))
+  }
   renderChat(a)
   if (els.jobsTab === 'jobs') renderJobs(a)
   else renderActivity(a)
@@ -1544,7 +1449,9 @@ function update() {
     updateOverview()
     $('mobileTitle').textContent = 'All agents'
   } else {
-    $('mobileTitle').textContent = 'freefall'
+    if (view.name === 'onboard') updateOnboard()
+    if (view.name === 'connections') updateConnections()
+    $('mobileTitle').textContent = view.name === 'connections' ? 'Connections' : 'Drop'
   }
   $('mobilePill').replaceChildren()
   renderPip()
@@ -1685,16 +1592,601 @@ function drawPipCanvas() {
   lines.forEach((l, i) => ctx.fillText(l, 24, canvas.height - hgt + 16 + i * 28))
 }
 
+// ---------------------------------------------------------------- connections
+
+// What agents can be given from the PillDrops vault. env lists the vault names that count as the
+// connection; fields are what a new one is saved as; test checks a pasted key before it is saved;
+// check names the key PillDrops can try with its provider once it is stored.
+const CONNECTORS = [
+  { id: 'claude', name: 'Claude', who: 'Anthropic', logo: 'AI', tone: 'peach', env: ['ANTHROPIC_API_KEY'], what: 'Your agents think with it. Needed.',
+    get: ['Open the Anthropic console', 'https://console.anthropic.com/settings/keys'], fields: [['ANTHROPIC_API_KEY', 'sk-ant-…']], test: testAnthropic, check: 'ANTHROPIC_API_KEY' },
+  { id: 'github', name: 'GitHub', who: 'GitHub', logo: 'GH', tone: 'ink', env: ['GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_PERSONAL_ACCESS_TOKEN', 'GIT_TOKEN'], what: 'Clone your repositories, push and open pull requests as you.',
+    get: ['Create a token on GitHub', 'https://github.com/settings/tokens/new?scopes=repo,workflow&description=Drop%20agent'], fields: [['GITHUB_TOKEN', 'ghp_… or github_pat_…']], test: testGitHub },
+  { id: 'openai', name: 'OpenAI', who: 'OpenAI', logo: 'OA', tone: 'green', env: ['OPENAI_API_KEY'], what: 'For scripts and tools that use OpenAI.',
+    get: ['Open your OpenAI keys', 'https://platform.openai.com/api-keys'], fields: [['OPENAI_API_KEY', 'sk-…']], check: 'OPENAI_API_KEY' },
+  { id: 'openrouter', name: 'OpenRouter', who: 'OpenRouter', logo: 'OR', tone: 'violet', env: ['OPENROUTER_API_KEY'], what: 'Other models for the desktop agent.',
+    get: ['Open your OpenRouter keys', 'https://openrouter.ai/keys'], fields: [['OPENROUTER_API_KEY', 'sk-or-…']] },
+  { id: 'slack', name: 'Slack webhook', who: 'Slack', logo: 'SL', tone: 'sand', env: ['SLACK_WEBHOOK_URL'], what: 'Let it post results to a channel.',
+    get: ['How to make a webhook', 'https://api.slack.com/messaging/webhooks'], fields: [['SLACK_WEBHOOK_URL', 'https://hooks.slack.com/services/…']] },
+  { id: 'vercel', name: 'Vercel', who: 'Vercel', logo: '▲', tone: 'ink', env: ['VERCEL_TOKEN'], what: 'Deploy sites from its sandbox.',
+    get: ['Create a Vercel token', 'https://vercel.com/account/tokens'], fields: [['VERCEL_TOKEN', 'Vercel token']] },
+  { id: 'aws', name: 'AWS', who: 'AWS', logo: 'AW', tone: 'peach', env: ['AWS_ACCESS_KEY_ID'], what: 'Use the AWS CLI and SDKs.',
+    get: ['Create an access key', 'https://console.aws.amazon.com/iam/home#/security_credentials'], fields: [['AWS_ACCESS_KEY_ID', 'AKIA…'], ['AWS_SECRET_ACCESS_KEY', 'Secret access key']] },
+]
+const [CLAUDE, GITHUB] = CONNECTORS
+const vault = { names: new Set(), loaded: false }
+const health = {} // connector id -> { ok, text }: from a key check, a test, or what an agent reported
+
+async function loadVault() {
+  const d = await api('/v1/secrets')
+  vault.names = new Set((Array.isArray(d) ? d : d.secrets || []).map(s => s.name))
+  vault.loaded = true
+  changed()
+  return vault
+}
+const isConnected = c => c.env.some(n => vault.names.has(n))
+const claudeReady = () => isConnected(CLAUDE) && health.claude?.ok !== false
+const needsYou = () => !LOCAL && vault.loaded && !claudeReady()
+
+// PillDrops tries a stored key with its provider; the value never comes back to this page.
+async function checkStored(c) {
+  if (!c.check || !vault.names.has(c.check)) return
+  try {
+    const r = await api(`/v1/secrets/${c.check}/check`)
+    if (r.checked) health[c.id] = r.connected ? { ok: true, text: `Works · ${r.models} models available` } : { ok: false, text: shortError(r.error) }
+  } catch { /* this server has no key check */ }
+  changed()
+}
+const shortError = text => String(text || 'rejected').replace(/^.*?\(HTTP (\d+)\):\s*/, 'HTTP $1: ').slice(0, 160)
+
+// An agent reporting that the model key failed marks Claude as not working until a key is saved.
+function noteKeyProblem(message) {
+  if (!/x-api-key|authentication_error|invalid api key|missing_key|\b401\b/i.test(message || '')) return
+  health.claude = { ok: false, text: shortError(message) }
+  changed()
+}
+
+async function testAnthropic([key]) {
+  const r = await fetch('https://api.anthropic.com/v1/models?limit=100', {
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.error?.message || `it answered ${r.status}`)
+  return (j.data || []).some(m => /sonnet-5-5/.test(m.id)) ? 'Anthropic accepted it, and it can use Claude Sonnet 5.5.' : 'Anthropic accepted it.'
+}
+
+async function testGitHub([token]) {
+  const r = await fetch('https://api.github.com/user', { headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' } })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.message || `it answered ${r.status}`)
+  settings.githubLogin = j.login
+  saveSettings()
+  return `Signed in as @${j.login}.`
+}
+
+const logo = c => h('div', { class: 'logo t-' + c.tone }, c.logo)
+
+// Adds or replaces one connection: open the provider, paste, test, save sealed. Resolves true once saved.
+// With no connector it adds any key by name.
+function openConnect(c) {
+  return new Promise(resolve => {
+    const custom = !c
+    c = c || { id: 'custom', name: 'Any key', logo: '+', tone: 'sand', what: 'A name and a value, saved sealed. Agents get it as an environment variable.', fields: [] }
+    const nameInput = custom ? h('input', { type: 'text', autocomplete: 'off', placeholder: 'NAME_LIKE_THIS', 'aria-label': 'Key name', spellcheck: false }) : null
+    const inputs = (custom ? [['', 'Value']] : c.fields).map(([n, ph]) => h('input', { type: 'password', autocomplete: 'off', placeholder: ph, 'aria-label': n || 'Value', spellcheck: false }))
+    const status = h('div', { class: 'conn-status', hidden: true })
+    const save = h('button', { class: 'btn ink', type: 'submit' }, c.test ? 'Test and save' : 'Save to vault')
+    let untested = false
+    const show = (kind, text) => { status.hidden = false; status.className = 'conn-status ' + kind; status.textContent = text }
+    const form = h('form', { onsubmit: async ev => {
+      ev.preventDefault()
+      const values = inputs.map(i => i.value.trim())
+      const name = custom ? nameInput.value.trim().toUpperCase() : null
+      if (custom && !/^[A-Z_][A-Z0-9_]*$/.test(name)) return show('err', 'Use a name like MY_API_KEY: letters, numbers and _.')
+      if (values.some(v => !v)) return show('err', 'Paste the key first.')
+      save.disabled = true
+      let note = 'Saved.'
+      if (c.test && !untested) {
+        show('wait', `Checking with ${c.who}…`)
+        try {
+          note = await c.test(values)
+        } catch (e) {
+          save.disabled = false
+          if (e instanceof TypeError) {
+            untested = true
+            save.textContent = 'Save without testing'
+            return show('err', `Could not reach ${c.who} from this browser to test it.`)
+          }
+          return show('err', `${c.who} said no: ${e.message}`)
+        }
+      }
+      try {
+        for (const [i, input] of inputs.entries()) {
+          await api('/v1/secrets', { method: 'POST', body: JSON.stringify({ name: custom ? name : c.fields[i][0], value: input.value.trim(), secret: true }) })
+        }
+      } catch (e) {
+        save.disabled = false
+        return show('err', 'Could not save it: ' + e.message)
+      }
+      for (const input of inputs) input.value = ''
+      if (!custom) health[c.id] = { ok: true, text: note === 'Saved.' ? 'Saved' : note }
+      await loadVault().catch(() => {})
+      show('ok', `${note} Saved sealed in your vault.`)
+      setTimeout(() => d.close('saved'), 1100)
+    } },
+      c.get ? h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '1'), h('span', { class: 'grow' }, c.get[0]), h('a', { class: 'btn sm', href: c.get[1], target: '_blank', rel: 'noopener' }, 'Open ↗')) : null,
+      h('div', { class: 'conn-step top' }, h('span', { class: 'n' }, c.get ? '2' : '1'),
+        h('div', { class: 'grow' }, h('div', { class: 'small', style: 'margin-bottom: 8px' }, custom ? 'Name and value' : 'Paste it here'), nameInput, ...inputs, status)),
+      h('div', { class: 'actions' }, h('span', { class: 'small muted grow' }, '🔒 Saved sealed. It can’t be read back; agents get it by name.'), save))
+    const subscription = c.id === 'claude' ? h('div', { class: 'conn-sub', hidden: true },
+      h('b', {}, 'Claude Pro or Max'), h('p', {}, 'A subscription login only works inside Claude Code: Anthropic doesn’t allow it in other apps. Use an API key here; you pay only for what your agents use.')) : null
+    const tab = (label, on) => h('button', { type: 'button', class: on ? 'on' : '', onclick: ev => {
+      for (const b of ev.target.parentElement.children) b.classList.toggle('on', b === ev.target)
+      form.hidden = label !== 'API key'
+      subscription.hidden = label === 'API key'
+    } }, label)
+    const d = h('dialog', { class: 'conn' },
+      h('div', { class: 'conn-head' }, logo(c), h('div', { class: 'grow' }, h('h2', {}, custom ? 'Add any key' : (isConnected(c) ? 'Replace ' : 'Connect ') + c.name), h('div', { class: 'small muted' }, c.what)),
+        h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x'))),
+      subscription ? h('div', { class: 'seg' }, tab('API key', true), tab('Subscription', false)) : null,
+      form, subscription)
+    d.addEventListener('close', () => { resolve(d.returnValue === 'saved'); d.remove() })
+    document.body.append(d)
+    d.showModal()
+    ;(nameInput || inputs[0]).focus()
+  })
+}
+
+function connectionsView() {
+  els.connBody = h('div', { class: 'conn-body' }, h('div', { class: 'spinner dark' }))
+  loadVault().then(() => { for (const c of CONNECTORS) checkStored(c) }).catch(e => toast('Could not read your vault: ' + e.message, true))
+  return h('div', { class: 'page conn-page' },
+    h('div', { class: 'page-head' },
+      h('div', { class: 'grow' }, h('h1', {}, 'Connections'), h('p', { class: 'muted', style: 'margin: 4px 0 0' }, 'What your agents can use. Saved sealed in your PillDrops vault: agents get them by name, and nobody can read them back.')),
+      h('button', { class: 'btn', type: 'button', onclick: () => openConnect(null) }, icon('plus'), 'Add any key')),
+    els.connBody)
+}
+
+function updateConnections() {
+  const sig = JSON.stringify([vault.loaded, [...vault.names], health, settings.githubLogin])
+  if (sig === els.connSig || !vault.loaded) return
+  els.connSig = sig
+  const tag = c => health[c.id]?.ok === false ? h('span', { class: 'tag stopped' }, 'Not working') : isConnected(c) ? h('span', { class: 'tag done' }, 'Connected') : null
+  const sub = c => health[c.id]?.ok === false ? health[c.id].text
+    : c.id === 'github' && isConnected(c) && settings.githubLogin ? `Signed in as @${settings.githubLogin} · can clone, push and open pull requests`
+    : health[c.id]?.ok ? health[c.id].text
+    : isConnected(c) ? 'In your vault as ' + c.env.filter(n => vault.names.has(n)).join(', ')
+    : c.what
+  const big = c => h('div', { class: 'conn-row card' }, logo(c),
+    h('div', { class: 'grow' }, h('div', { class: 'row' }, h('b', {}, c.name), tag(c)), h('div', { class: 'small ' + (health[c.id]?.ok === false ? 'bad' : 'muted') }, sub(c))),
+    c.check && isConnected(c) ? h('button', { class: 'btn sm', type: 'button', onclick: () => { delete health[c.id]; checkStored(c) } }, 'Test again') : null,
+    h('button', { class: 'btn sm' + (isConnected(c) && health[c.id]?.ok !== false ? '' : ' ink'), type: 'button', onclick: () => openConnect(c) }, isConnected(c) ? 'Replace' : 'Connect'))
+  const known = new Set(CONNECTORS.flatMap(c => [...c.env, ...c.fields.map(f => f[0])]))
+  const others = [...vault.names].filter(n => !known.has(n)).sort()
+  els.connBody.replaceChildren(...[
+    needsYou() ? h('div', { class: 'alert' }, h('div', { class: 'grow' }, h('b', {}, '1 thing needs you: '),
+      isConnected(CLAUDE) ? 'Anthropic rejected your Claude key, so agents can’t think.' : 'add a Claude key so agents can think.'),
+    h('button', { class: 'btn sm ink', type: 'button', onclick: () => openConnect(CLAUDE) }, 'Fix it')) : null,
+    h('h4', {}, 'Needed'), big(CLAUDE),
+    h('h4', {}, 'Code'), big(GITHUB),
+    h('h4', {}, 'More you can connect'),
+    h('div', { class: 'conn-grid' }, ...CONNECTORS.slice(2).map(c => h('button', { class: 'conn-mini card', type: 'button', onclick: () => openConnect(c) },
+      logo(c), h('div', { class: 'grow' }, h('b', {}, c.name), h('div', { class: 'small muted' }, c.what)), h('span', { class: 'go' + (isConnected(c) ? ' on' : '') }, isConnected(c) ? 'Connected' : 'Connect'))),
+      h('button', { class: 'conn-mini card', type: 'button', onclick: () => openConnect(null) }, h('div', { class: 'logo t-sand' }, '+'), h('div', { class: 'grow' }, h('b', {}, 'Any other key'), h('div', { class: 'small muted' }, 'A name and a value')), h('span', { class: 'go' }, 'Add'))),
+    others.length ? h('h4', {}, 'Also in your vault') : null,
+    others.length ? h('div', { class: 'chips' }, ...others.map(n => h('span', {}, n))) : null,
+    h('h4', {}, 'Not supported here'),
+    h('div', { class: 'conn-row muted-row' }, h('div', { class: 'logo t-sand' }, '✳'),
+      h('div', { class: 'grow' }, h('b', {}, 'Claude subscription (Pro or Max)'), h('div', { class: 'small muted' }, 'Anthropic only allows subscription logins inside Claude Code itself. Use an API key for agents.'))),
+  ].filter(Boolean))
+}
+
+// ---------------------------------------------------------------- starting an agent
+
+async function createAgent(attach) {
+  const create = size => api('/v1/sandboxes', {
+    method: 'POST',
+    body: JSON.stringify({
+      template: 'desktop', name: 'drop', ...size, storage_mb: 15360, timeout: 7200, port: PANEL_PORT,
+      setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
+    }),
+  })
+  // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent.
+  let sb
+  try {
+    sb = await create({ vcpu: 4, memory_mb: 8192 })
+  } catch (e) {
+    if (!/plan/i.test(e.message)) throw e
+    sb = await create({ vcpu: 2, memory_mb: 4096 })
+  }
+  if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
+  changed()
+  return agents.get(sb.id)
+}
+const startError = e => /credit|balance/i.test(e.message) ? 'Your PillDrops account is out of credit. Add credit in PillDrops Billing, then try again.' : 'Could not start an agent: ' + e.message
+
+// The keys a new agent gets: Claude, GitHub when connected, and the other vault keys picked.
+function attachList(picked) {
+  return [...CLAUDE.env, ...GITHUB.env].filter(n => vault.names.has(n)).concat(picked)
+}
+
+// One checklist row: a mark, a title, a line under it, and an action.
+const checkRow = (mark, title, line, action, bad) => h('div', { class: 'check-row' },
+  h('span', { class: 'mark m-' + mark }, mark === 'y' ? icon('check') : mark === 'x' ? '!' : ''),
+  h('div', { class: 'grow' }, h('b', {}, title), h('div', { class: 'small ' + (bad ? 'bad' : 'muted') }, line)), action)
+
+// The vault keys outside Claude and GitHub, as checkboxes remembered between agents.
+function otherKeyPicks() {
+  const names = [...vault.names].filter(n => !CLAUDE.env.includes(n) && !GITHUB.env.includes(n)).sort()
+  const boxes = new Map(names.map(n => [n, h('input', { type: 'checkbox', checked: !!settings.attach?.includes(n) })]))
+  return {
+    row: () => names.length ? checkRow('o', 'Other keys', 'Give only the ones this agent needs.', null)
+      : null,
+    chips: () => names.length ? h('div', { class: 'picks' }, ...names.map(n => h('label', { class: 'pick-chip' }, boxes.get(n), n))) : null,
+    picked: () => names.filter(n => boxes.get(n).checked),
+  }
+}
+
+function keyRows(redraw) {
+  const fix = (c, label) => h('button', { class: 'btn sm ' + (c === CLAUDE ? 'ink' : ''), type: 'button', onclick: async () => { if (await openConnect(c)) redraw() } }, label)
+  return [
+    checkRow(claudeReady() ? 'y' : 'x', 'Claude',
+      !isConnected(CLAUDE) ? 'Missing: no Anthropic key in your vault' : health.claude?.ok === false ? 'Not working: ' + health.claude.text : health.claude?.text || 'In your vault',
+      claudeReady() ? null : fix(CLAUDE, isConnected(CLAUDE) ? 'Fix' : 'Connect'), !claudeReady()),
+    checkRow(isConnected(GITHUB) ? 'y' : 'o', 'GitHub',
+      isConnected(GITHUB) ? (settings.githubLogin ? `@${settings.githubLogin} · can push and open pull requests` : 'In your vault · can push and open pull requests') : 'Optional: lets it work on your repositories',
+      isConnected(GITHUB) ? null : fix(GITHUB, 'Connect')),
+  ]
+}
+
+async function newAgent() {
+  try {
+    await loadVault()
+  } catch (e) {
+    return toast('Could not read your vault: ' + e.message, true)
+  }
+  checkStored(CLAUDE)
+  const others = otherKeyPicks()
+  const list = h('div', { class: 'checklist' })
+  const hint = h('span', { class: 'small muted grow' })
+  const err = h('div', { class: 'conn-status err', hidden: true })
+  const start = h('button', { class: 'btn ink', type: 'button' }, 'Start agent')
+  const draw = () => {
+    list.replaceChildren(...keyRows(draw), ...[others.row(), others.chips()].filter(Boolean))
+    start.disabled = !claudeReady()
+    hint.textContent = claudeReady() ? 'Ready in about a minute.' : 'Connect Claude to start.'
+  }
+  const d = h('dialog', { class: 'conn' },
+    h('div', { class: 'conn-head' }, h('div', { class: 'hero-orb', style: 'width: 44px; height: 44px; margin: 0' }),
+      h('div', { class: 'grow' }, h('h2', {}, 'Start an agent'), h('div', { class: 'small muted' }, 'We check what it needs first, so it doesn’t fail later.')),
+      h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x'))),
+    list, err, h('div', { class: 'actions' }, hint, start))
+  start.onclick = async () => {
+    start.disabled = true
+    settings.attach = others.picked()
+    saveSettings()
+    try {
+      const a = await createAgent(attachList(others.picked()))
+      d.close()
+      location.hash = 'agent=' + a.id
+    } catch (e) {
+      err.hidden = false
+      err.textContent = startError(e)
+      start.disabled = false
+    }
+  }
+  const timer = setInterval(() => (d.isConnected ? draw() : clearInterval(timer)), 1500)
+  d.addEventListener('close', () => d.remove())
+  draw()
+  document.body.append(d)
+  d.showModal()
+}
+
+// ---------------------------------------------------------------- onboarding
+
+const STEPS = [['welcome', 'Welcome'], ['connect', 'Connect'], ['keys', 'Keys'], ['voice', 'Voice'], ['start', 'Start']]
+let onboardStep = null
+const onboarding = { agent: null, error: '', mic: null, picks: null }
+function goStep(step) { onboardStep = step; route() }
+
+function onboardView() {
+  const step = view.id
+  const at = STEPS.findIndex(([id]) => id === step)
+  const bar = step === 'welcome' ? null : h('div', { class: 'ob-steps' }, ...STEPS.map(([id, label], i) => [
+    i ? h('span', { class: 'ob-line' }) : null,
+    h('span', { class: 'ob-step' + (i < at ? ' done' : i === at ? ' on' : '') }, h('i', {}, i < at ? '✓' : String(i + 1)), label)]).flat())
+  return h('div', { class: 'ob' },
+    h('div', { class: 'ob-top' }, h('div', { class: 'ob-brand' }, h('span', { class: 'hero-orb' }), 'Drop'), bar || h('span', { class: 'grow' }),
+      step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Already set up? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); goStep('connect') } }, 'Sign in'))
+        : h('a', { class: 'small', href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'Need help?')),
+    h('div', { class: 'ob-body' }, ({ welcome: obWelcome, connect: obConnect, keys: obKeys, voice: obVoice, start: obStart })[step]()))
+}
+
+function obWelcome() {
+  const feature = (ic, tone, title, text) => h('div', { class: 'ob-feature card' }, h('div', { class: 'logo t-' + tone }, icon(ic)), h('b', {}, title), h('div', { class: 'small muted' }, text))
+  return h('div', { class: 'ob-hero' },
+    h('div', { class: 'hero-orb', style: 'width: 110px; height: 110px' }),
+    h('h1', {}, 'An assistant with its own computer'),
+    h('p', { class: 'muted' }, 'Talk to it like a person. It works on your code and on its own desktop in the cloud, and you watch every step.'),
+    h('div', { class: 'ob-features' },
+      feature('mic', 'green', 'Just talk', 'It listens, answers in a few words, and you can talk over it.'),
+      feature('git', 'peach', 'Works on your repos', 'Clones, fixes, runs tests and opens pull requests for you.'),
+      feature('screen', 'violet', 'Uses a real desktop', 'Browses and clicks on its own screen. Record it or take over.')),
+    h('div', { class: 'row center', style: 'margin-top: 28px' },
+      h('button', { class: 'btn ink lg', type: 'button', onclick: () => goStep(settings.key ? 'keys' : 'connect') }, 'Get started'),
+      h('span', { class: 'small muted' }, 'Takes about 2 minutes')))
+}
+
+function obCard(title, text, ...body) {
+  return h('div', { class: 'ob-card card' }, h('h2', {}, title), h('p', { class: 'muted' }, text), ...body)
+}
+
+function obConnect() {
+  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste your PillDrops API key', 'aria-label': 'PillDrops API key', spellcheck: false })
+  const apiUrl = h('input', { type: 'url', placeholder: 'https://pilldrops.com', value: settings.api || '', 'aria-label': 'API URL' })
+  const status = h('div', { class: 'conn-status', hidden: true })
+  const go = h('button', { class: 'btn ink', type: 'submit' }, 'Continue')
+  const show = (kind, text) => { status.hidden = false; status.className = 'conn-status ' + kind; status.textContent = text }
+  if (settings.key) show('ok', 'Connected to PillDrops.')
+  return h('form', { onsubmit: async ev => {
+    ev.preventDefault()
+    if (settings.key && !key.value.trim()) return goStep('keys')
+    if (!key.value.trim()) return show('err', 'Paste your PillDrops API key first.')
+    const before = { ...settings }
+    settings.key = key.value.trim()
+    settings.api = apiUrl.value.trim() || undefined
+    go.disabled = true
+    show('wait', 'Checking with PillDrops…')
+    try {
+      await api('/v1/sandboxes')
+      await loadVault()
+    } catch (e) {
+      settings = before
+      go.disabled = false
+      return show('err', e.status === 401 ? 'PillDrops did not accept that key. Copy it again from the keys page.' : 'Could not reach PillDrops: ' + e.message)
+    }
+    saveSettings()
+    loadedOnce = false
+    await loadAgents()
+    show('ok', `Connected · ${vault.names.size} key${vault.names.size === 1 ? '' : 's'} found in your vault`)
+    setTimeout(() => {
+      if (!agents.size) return goStep('keys')
+      settings.onboarded = true
+      saveSettings()
+      onboardStep = null
+      route()
+    }, 900)
+  } }, obCard('Connect your PillDrops account', 'Your agents run in your PillDrops account. This app needs a key to start and manage them.',
+    h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '1'), h('span', { class: 'grow' }, 'Open the API keys page in PillDrops'), h('a', { class: 'btn sm', href: 'https://pilldrops.com/dashboard/#/keys', target: '_blank', rel: 'noopener' }, 'Open PillDrops ↗')),
+    h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '2'), h('span', { class: 'grow' }, 'Create a key and copy it ', h('span', { class: 'muted' }, '(name it “Drop”)'))),
+    h('div', { class: 'conn-step top' }, h('span', { class: 'n' }, '3'), h('div', { class: 'grow' }, h('div', { class: 'small', style: 'margin-bottom: 8px' }, 'Paste it here'), key, status,
+      h('details', { class: 'small', style: 'margin-top: 10px' }, h('summary', { class: 'muted' }, 'Self-hosted PillDrops'), h('label', { class: 'field' }, 'API URL'), apiUrl))),
+    h('div', { class: 'actions' }, h('span', { class: 'small muted grow' }, '🔒 The key stays in this browser and is only sent to PillDrops.'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => goStep('welcome') }, 'Back'), go)))
+}
+
+function obKeys() {
+  const list = h('div', { class: 'checklist' })
+  const go = h('button', { class: 'btn ink', type: 'button' }, 'Continue')
+  const err = h('div', { class: 'conn-status err', hidden: true })
+  const draw = () => {
+    onboarding.picks = onboarding.picks || (vault.loaded ? otherKeyPicks() : null)
+    list.replaceChildren(...(vault.loaded ? [...keyRows(draw), ...[onboarding.picks.row(), onboarding.picks.chips()].filter(Boolean)] : [h('div', { class: 'spinner dark' })]))
+    go.disabled = !claudeReady()
+  }
+  els.obDraw = draw
+  loadVault().then(() => { checkStored(CLAUDE); draw() }).catch(e => { err.hidden = false; err.textContent = 'Could not read your vault: ' + e.message })
+  go.onclick = () => {
+    if (!claudeReady()) return
+    settings.attach = onboarding.picks.picked()
+    saveSettings()
+    // Start it now, so it boots while you check your voice.
+    onboarding.error = ''
+    onboarding.agent = null
+    createAgent(attachList(onboarding.picks.picked()))
+      .then(a => { onboarding.agent = a })
+      .catch(e => { onboarding.error = startError(e) })
+    goStep('voice')
+  }
+  draw()
+  return obCard('What your agent can use', 'From your PillDrops vault. The agent gets these by name; the values never pass through this app.',
+    list, err,
+    h('div', { class: 'actions' }, h('a', { class: 'small grow', href: '#connections', onclick: () => { settings.onboarded = true; saveSettings(); onboardStep = null } }, 'More connections'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => goStep('connect') }, 'Back'), go))
+}
+
+function stopMicTest() {
+  const m = onboarding.mic
+  onboarding.mic = null
+  if (m) { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); cancelAnimationFrame(m.raf); m.rec?.abort() }
+}
+
+function obVoice() {
+  const meter = h('div', { class: 'ob-meter' }, ...Array.from({ length: 9 }, () => h('i')))
+  const heard = h('div', { class: 'ob-heard' })
+  const status = h('div', { class: 'conn-status', hidden: true })
+  const orb = h('button', { class: 'ob-orb', type: 'button', title: 'Test my microphone' }, icon('mic'))
+  const show = (kind, text) => { status.hidden = false; status.className = 'conn-status ' + kind; status.textContent = text }
+  const test = async () => {
+    if (onboarding.mic) return
+    voice.unlocked = true
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      const ctx = new AudioContext()
+      const an = ctx.createAnalyser()
+      an.fftSize = 512
+      ctx.createMediaStreamSource(stream).connect(an)
+      const buf = new Float32Array(an.fftSize)
+      let loudFor = 0
+      const m = onboarding.mic = { stream, ctx }
+      const tick = () => {
+        an.getFloatTimeDomainData(buf)
+        const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length)
+        meter.style.setProperty('--lvl', Math.min(1, rms * 12).toFixed(2))
+        loudFor = rms > 0.03 ? loudFor + 1 : Math.max(0, loudFor - 1)
+        if (loudFor > 20 && !m.ok) { m.ok = true; show('ok', 'Heard you clearly.') }
+        m.raf = requestAnimationFrame(tick)
+      }
+      tick()
+      if (Recognition) {
+        const rec = m.rec = new Recognition()
+        rec.lang = navigator.language || 'en-US'
+        rec.interimResults = true
+        rec.continuous = true
+        rec.onresult = ev => { heard.textContent = '“' + [...ev.results].map(r => r[0].transcript).join(' ').trim() + '”' }
+        rec.onerror = () => {}
+        try { rec.start() } catch { /* already running */ }
+      }
+      orb.classList.add('on')
+      show('wait', 'Say: “Hi, can you hear me?”')
+    } catch {
+      show('err', 'The microphone is blocked. Allow it for this site in the address bar, or type instead.')
+    }
+  }
+  orb.onclick = test
+  const voices = [['af_heart', 'Heart'], ['af_bella', 'Bella'], ['am_michael', 'Michael'], ['bf_emma', 'Emma (UK)'], ['bm_george', 'George (UK)']]
+  const chips = h('div', { class: 'ob-voices' }, ...voices.map(([id, label]) => h('button', { type: 'button', class: 'ob-voice' + ((settings.voiceName || 'af_heart') === id ? ' on' : ''), onclick: ev => {
+    settings.voiceName = id
+    saveSettings()
+    for (const b of chips.children) b.classList.toggle('on', b === ev.currentTarget)
+    sampleVoice(label)
+  } }, icon('speaker'), label)))
+  els.obAgentLine = h('div', { class: 'ob-agent-line' })
+  const leave = next => { stopMicTest(); goStep(next) }
+  return obCard('Let’s check your voice', 'Tap the orb and allow the microphone, then say something. You can talk to your agent like this all the time.',
+    h('div', { class: 'ob-voice-test' }, orb, meter, heard, status),
+    h('div', { class: 'small muted', style: 'margin: 6px 0 10px; text-align: center' }, 'Pick how it sounds'), chips,
+    els.obAgentLine,
+    h('div', { class: 'actions' }, h('a', { class: 'small grow', href: '#', onclick: ev => { ev.preventDefault(); settings.listen = false; voice.want = false; saveSettings(); leave('start') } }, 'I’ll type instead'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => leave('keys') }, 'Back'),
+      h('button', { class: 'btn ink', type: 'button', onclick: () => { settings.listen = true; voice.want = true; saveSettings(); leave('start') } }, 'Continue')))
+}
+
+// A voice sample: the agent's natural voice once it is ready, the browser's before.
+function sampleVoice(label) {
+  const a = onboarding.agent
+  const line = `Hi, I'm ${label}. Tell me what to do.`
+  if (a?.voiceReady) {
+    fetch(a.url('/voice/tts'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' }, body: JSON.stringify({ text: line, voice: settings.voiceName }) })
+      .then(r => r.blob()).then(b => new Audio(URL.createObjectURL(b)).play()).catch(() => {})
+  } else if (window.speechSynthesis) {
+    speechSynthesis.cancel()
+    speechSynthesis.speak(new SpeechSynthesisUtterance(line))
+  }
+}
+
+function obStart() {
+  els.obList = h('div', { class: 'checklist' })
+  els.obFill = h('div', { class: 'ob-fill' })
+  els.obErr = h('div', { class: 'conn-status err', hidden: true })
+  els.obOpen = h('button', { class: 'btn ink', type: 'button', onclick: () => {
+    const a = onboarding.agent
+    if (!a) return
+    settings.onboarded = true
+    settings.tourPending = true
+    saveSettings()
+    onboardStep = null
+    location.hash = 'agent=' + a.id
+  } }, 'Open my agent')
+  els.obRetry = h('button', { class: 'btn', type: 'button', hidden: true, onclick: () => goStep('keys') }, 'Back to keys')
+  return h('div', { class: 'ob-start' },
+    h('div', { class: 'ob-card card' },
+      h('div', { class: 'row', style: 'gap: 16px; flex-wrap: nowrap' }, h('div', { class: 'hero-orb', style: 'width: 56px; height: 56px; margin: 0' }),
+        h('div', {}, els.obTitle = h('h2', { style: 'margin: 0' }, 'Starting your agent'), els.obSub = h('div', { class: 'muted' }, 'Ready in about a minute. You can leave; it keeps going.'))),
+      h('div', { class: 'ob-bar' }, els.obFill), els.obList, els.obErr,
+      h('div', { class: 'actions' }, h('span', { class: 'grow' }), els.obRetry, els.obOpen)),
+    h('div', { class: 'ob-side' },
+      h('div', { class: 'card pad' }, h('b', {}, 'While you wait, things to say'),
+        ...['“How many open pull requests are on my repo?”', '“Fix the failing test and open a pull request.”', '“Open the news and read me the top story.”'].map(t => h('div', { class: 'ob-say' }, t))),
+      h('div', { class: 'ob-install install-btn', hidden: !canInstall() }, h('div', { class: 'grow' }, h('b', {}, 'Install the app'), h('div', { class: 'small' }, 'Open it from your dock or home screen.')),
+        h('button', { class: 'btn sm', type: 'button', onclick: install }, 'Install'))))
+}
+
+function updateOnboard() {
+  if (els.obDraw && view.id === 'keys') els.obDraw()
+  const a = onboarding.agent
+  if (view.id === 'voice' && els.obAgentLine) {
+    els.obAgentLine.textContent = onboarding.error || (a ? (a.connected ? 'Your agent is up. Finishing its voice…' : 'Your agent is starting in the background…') : 'Starting your agent in the background…')
+    els.obAgentLine.classList.toggle('bad', !!onboarding.error)
+  }
+  if (view.id !== 'start' || !els.obList) return
+  const steps = [['Computer started', !!a], ['Assistant installed', !!a?.connected], ['Natural voice ready', !!a?.voiceReady]]
+  const done = steps.filter(([, d]) => d).length
+  els.obFill.style.width = Math.max(8, done / steps.length * 100) + '%'
+  if (done === steps.length) { els.obTitle.textContent = 'Your agent is ready'; els.obSub.textContent = 'Open it and just talk.' }
+  const sig = JSON.stringify([steps, onboarding.error])
+  if (sig === els.obSig) return
+  els.obSig = sig
+  els.obList.replaceChildren(...steps.map(([label, d], i) => checkRow(d ? 'y' : steps.slice(0, i).every(([, x]) => x) && !onboarding.error ? 'now' : 'o', label, '', null)))
+  els.obErr.hidden = !onboarding.error
+  els.obErr.textContent = onboarding.error
+  els.obRetry.hidden = !onboarding.error
+  els.obOpen.disabled = !a
+}
+
+// The agent's own voice service is polled while onboarding, since no agent page is open yet.
+setInterval(async () => {
+  const a = onboarding.agent
+  if (view.name !== 'onboard' || !a?.base || a.voiceReady) return
+  try { a.voiceReady = !!(await (await fetch(a.url('/voice/status'))).json()).ready } catch { /* not up yet */ }
+}, 4000)
+
+// ---------------------------------------------------------------- first-use tour
+
+const TOUR = [
+  ['.center .vbar', 'The voice bar', 'Left: what your agent is doing right now. Right: your mic. Green means it hears you; tap it to mute.'],
+  [() => (innerWidth <= 900 ? '.mini-screen' : '.screen-card'), 'Its screen, live', 'Watch every step. Record a video, pop it out, or take over to log in yourself.'],
+  [() => (innerWidth <= 900 ? '#menuBtn' : '#nav .agent-card'), 'Your agents', 'Run more than one: press + for another. Each has its own computer.'],
+]
+
+let tourPlace = null // repositions the open tour step when the window changes size
+
+function endTour() {
+  document.querySelector('.tour')?.remove()
+  if (tourPlace) removeEventListener('resize', tourPlace)
+  tourPlace = null
+  settings.tourPending = false
+  saveSettings()
+}
+
+function startTour(i = 0) {
+  document.querySelector('.tour')?.remove()
+  if (tourPlace) removeEventListener('resize', tourPlace)
+  if (i >= TOUR.length || view.name !== 'agent') return endTour()
+  const [sel, title, text] = TOUR[i]
+  const target = document.querySelector(typeof sel === 'function' ? sel() : sel)
+  if (!target || !target.getClientRects().length) return startTour(i + 1)
+  const spot = h('div', { class: 'tour-spot' })
+  const tip = h('div', { class: 'tour-tip' },
+    h('div', { class: 'row', style: 'flex-wrap: nowrap' }, h('span', { class: 'tour-n' }, String(i + 1)), h('b', { class: 'grow' }, title), h('span', { class: 'small muted' }, `${i + 1} of ${TOUR.length}`)),
+    h('p', {}, text),
+    h('div', { class: 'row', style: 'justify-content: flex-end' }, h('button', { class: 'btn ghost sm', type: 'button', onclick: endTour }, 'Skip tour'),
+      h('button', { class: 'btn ink sm', type: 'button', onclick: () => startTour(i + 1) }, i === TOUR.length - 1 ? 'Done' : 'Next')))
+  tourPlace = () => {
+    const r = target.getBoundingClientRect()
+    Object.assign(spot.style, { left: r.left - 6 + 'px', top: r.top - 6 + 'px', width: r.width + 12 + 'px', height: r.height + 12 + 'px' })
+    const w = Math.min(360, innerWidth - 24)
+    tip.style.width = w + 'px'
+    tip.style.left = Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2)) + 'px'
+    const above = r.top > 240
+    tip.style.top = above ? '' : r.bottom + 16 + 'px'
+    tip.style.bottom = above ? innerHeight - r.top + 16 + 'px' : ''
+  }
+  document.body.append(h('div', { class: 'tour' }, spot, tip))
+  tourPlace()
+  addEventListener('resize', tourPlace)
+}
+
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.3.0'
+const APP_VERSION = '1.4.0'
 let updateWorker = null
 
 function updateBanner(worker) {
   updateWorker = worker
   if ($('updateBar')) return
   const bar = h('div', { class: 'updatebar', id: 'updateBar', role: 'alert' },
-    h('span', {}, 'A new version of Freefall is ready.'),
+    h('span', {}, 'A new version of Drop is ready.'),
     h('button', { class: 'btn sm', type: 'button', onclick: () => updateWorker.postMessage('SKIP_WAITING') }, 'Update now'),
     h('button', { class: 'btn ghost sm', type: 'button', onclick: () => bar.remove() }, 'Later'))
   document.body.append(bar)
