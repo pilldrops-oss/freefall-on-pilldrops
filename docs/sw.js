@@ -1,6 +1,6 @@
 // Keeps the app shell available offline. Network first, so a new version shows
 // up on the next load; the PillDrops API and the agents are never cached.
-const CACHE = 'freefall-control-v1'
+const CACHE = 'freefall-control-v2'
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']
 
 self.addEventListener('install', e => {

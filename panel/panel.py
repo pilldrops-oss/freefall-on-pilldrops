@@ -66,8 +66,12 @@ class Session:
         self.history = []
         self.listeners = []
         self.task = ""
+        self.pending = []  # requests waiting for the brain: [{"qid", "text"}]
+        self.next_qid = 1
+        self.busy = False
 
     def publish(self, event):
+        event.setdefault("at", round(time.time(), 3))
         line = json.dumps(event)
         with self.lock:
             self.history = (self.history + [line])[-HISTORY:]
@@ -107,12 +111,73 @@ class Session:
                     event = json.loads(raw)
                 except ValueError:
                     event = {"type": "info", "text": raw}
-                self.publish(event if isinstance(event, dict) else {"type": "info", "text": raw})
+                event = event if isinstance(event, dict) else {"type": "info", "text": raw}
+                self.publish(event)
+                if self.ends_turn(event):
+                    with self.lock:
+                        self.busy = False
+                    self.dispatch()
             proc.wait()
             with self.lock:
                 self.proc = None
+                self.busy = False
             self.publish({"type": "client", "state": "restarting", "code": proc.returncode})
             time.sleep(2)
+
+    @staticmethod
+    def ends_turn(event):
+        """The brain takes the next request. Sending a little early is safe: the
+        client holds a request that reaches it while the brain is still busy."""
+        kind = event.get("type")
+        return (
+            (kind == "label" and event.get("label") in ("Listening", "Paused"))
+            or (kind == "task" and event.get("state") in ("done", "stopped"))
+            or (kind == "error" and event.get("code") in ("missing_key", "dry_run_only"))
+        )
+
+    def request(self, text):
+        """Sends now when the brain is free, else queues. Returns whether it queued."""
+        with self.lock:
+            item = {"qid": self.next_qid, "text": text}
+            self.next_qid += 1
+            self.pending.append(item)
+        self.publish_queue()
+        self.dispatch()
+        with self.lock:
+            return any(p["qid"] == item["qid"] for p in self.pending)
+
+    def dispatch(self):
+        with self.lock:
+            if self.busy or self.proc is None or not self.pending:
+                return
+            item = self.pending.pop(0)
+            self.busy = True
+        self.publish_queue()
+        if not self.send(item["text"]):
+            with self.lock:
+                self.pending.insert(0, item)
+                self.busy = False
+            self.publish_queue()
+
+    def remove_queued(self, qid):
+        with self.lock:
+            before = len(self.pending)
+            self.pending = [p for p in self.pending if p["qid"] != qid]
+            removed = len(self.pending) != before
+        self.publish_queue()
+        return removed
+
+    def clear_queue(self):
+        with self.lock:
+            self.pending = []
+        self.publish_queue()
+
+    def queue_event(self):
+        with self.lock:
+            return {"type": "queue", "items": [dict(p) for p in self.pending]}
+
+    def publish_queue(self):
+        self.publish(self.queue_event())
 
     def send(self, line):
         with self.lock:
@@ -130,6 +195,7 @@ class Session:
         """Ends the session and drops the queue. Closing stdin lets the client
         release held input and exit on its own; SIGINT would not reach it, since
         a process started in the background ignores it."""
+        self.clear_queue()
         with self.lock:
             proc = self.proc
         if proc is None:
@@ -296,7 +362,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for line in backlog:
                 self.wfile.write(f"data: {line}\n\n".encode())
-            self.wfile.write(f"data: {json.dumps({'type': 'recording', 'file': recorder.recording()})}\n\n".encode())
+            for current in ({"type": "recording", "file": recorder.recording()}, session.queue_event()):
+                self.wfile.write(f"data: {json.dumps(current)}\n\n".encode())
             self.wfile.flush()
             while True:
                 try:
@@ -326,7 +393,13 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 self.reply_json(400, {"error": "empty request"})
                 return
-            ok = session.send(text)
+            self.reply_json(200, {"ok": True, "queued": session.request(text)})
+            return
+        elif path == "/queue/remove":
+            ok = isinstance(body.get("qid"), int) and session.remove_queued(body["qid"])
+        elif path == "/queue/clear":
+            session.clear_queue()
+            ok = True
         elif path == "/stop":
             ok = isinstance(body.get("id"), int) and session.send(f"/stop {body['id']}")
         elif path == "/stop-all":

@@ -1,25 +1,32 @@
-'use strict'
-// Freefall Control: lists your Freefall agents on PillDrops, starts new ones and
-// drives each through the control panel inside its sandbox (panel/panel.py).
-// The PillDrops API key stays in this browser and goes only to the PillDrops API;
-// each agent is reached with a short-lived access token minted with that key.
+// Freefall Control: runs and drives Freefall agents on PillDrops.
+// Each agent is a PillDrops desktop sandbox running this repo's control panel
+// (panel/panel.py). The PillDrops API key stays in this browser and goes only to
+// the PillDrops API; each agent is reached with a short-lived access token.
 
 const $ = id => document.getElementById(id)
 const STORE = 'freefall-control'
 const PANEL_PORT = 8080
+const DESKTOP_PORT = 6080
 const REPO = 'https://github.com/pilldrops-oss/freefall-on-pilldrops.git'
-const STATUS = /^(status|progress|what('?s| is) (the )?(status|progress)|what are you doing( now| right now)?|where are you( at)?|how('?s| is) it going)\??$/i
-const STOP = /^(stop|cancel|stop (the |this )?task)\.?$/i
+const STATUS_RE = /^(status|progress|what('?s| is) (the )?(status|progress)|what are you doing( now| right now)?|where are you( at)?|how('?s| is) it going)\??$/i
+const STOP_RE = /^(stop|cancel|stop (the |this )?task)\.?$/i
+const EXAMPLES = [
+  ['Search the web', 'Search the web for '],
+  ['Play music', 'Open YouTube and play a lo-fi music video'],
+  ['Top news', 'Go to news.ycombinator.com and open the top story'],
+  ['Write a note', 'Open mousepad and write a short note: '],
+  ['Status', 'status'],
+]
 
-// ---------- settings and API ----------
+// ---------------------------------------------------------------- settings
 
 function loadSettings() {
-  try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} }
-}
-function saveSettings(s) {
-  try { localStorage.setItem(STORE, JSON.stringify(s)) } catch { /* private mode: this session only */ }
+  try { return { speak: true, notify: false, names: {}, ...JSON.parse(localStorage.getItem(STORE)) } } catch { return { speak: true, notify: false, names: {} } }
 }
 let settings = loadSettings()
+function saveSettings() {
+  try { localStorage.setItem(STORE, JSON.stringify(settings)) } catch { /* private mode: this session only */ }
+}
 const apiBase = () => (settings.api || 'https://pilldrops.com').replace(/\/+$/, '')
 
 async function api(path, opts = {}) {
@@ -38,8 +45,35 @@ async function api(path, opts = {}) {
   return body
 }
 
-// ---------- small helpers ----------
+// ---------------------------------------------------------------- helpers
 
+function h(tag, props = {}, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') n.className = v
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v)
+    else if (k in n && typeof v !== 'string') n[k] = v
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? '' : v)
+  }
+  n.append(...kids.flat().filter(k => k != null && k !== false))
+  return n
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const s = document.createElementNS(ns, 'svg')
+  s.setAttribute('class', 'i')
+  s.setAttribute('aria-hidden', 'true')
+  const u = document.createElementNS(ns, 'use')
+  u.setAttribute('href', '#i-' + name)
+  s.append(u)
+  return s
+}
+function toast(text, err) {
+  const t = h('div', { class: 'toast' + (err ? ' err' : '') }, text)
+  $('toasts').append(t)
+  setTimeout(() => t.remove(), err ? 6000 : 3500)
+}
+const nowSec = () => Date.now() / 1000
 function ago(iso) {
   const s = Math.round((Date.now() - Date.parse(iso)) / 1000)
   return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`
@@ -47,135 +81,270 @@ function ago(iso) {
 function left(iso) {
   if (!iso) return ''
   const m = Math.round((Date.parse(iso) - Date.now()) / 60000)
-  return m <= 0 ? 'ending now' : m < 90 ? `ends in ${m} min` : `ends in ${Math.floor(m / 60)} h ${m % 60} min`
+  return m <= 0 ? 'ending now' : m < 90 ? `${m} min left` : `${Math.floor(m / 60)} h ${m % 60} min left`
 }
-function el(tag, props = {}, ...kids) {
-  const n = Object.assign(document.createElement(tag), props)
-  n.append(...kids)
-  return n
+function dur(sec) {
+  const s = Math.max(0, Math.round(sec))
+  return s < 3600 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`
 }
-function confirmBox(message, ok) {
+function confirmBox(message, ok, danger) {
   return new Promise(resolve => {
-    const d = el('dialog', {},
-      el('p', { textContent: message }),
-      el('div', { className: 'row', style: 'justify-content:flex-end' },
-        el('button', { type: 'button', textContent: 'Cancel', onclick: () => d.close('no') }),
-        el('button', { type: 'button', className: 'primary', textContent: ok, onclick: () => d.close('yes') })))
+    const d = h('dialog', {},
+      h('h2', {}, ok),
+      h('p', { class: 'muted' }, message),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => d.close('no') }, 'Cancel'),
+        h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), type: 'button', onclick: () => d.close('yes') }, ok)))
     d.addEventListener('close', () => { resolve(d.returnValue === 'yes'); d.remove() })
     document.body.append(d)
     d.showModal()
   })
 }
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-close]')
+  if (b) b.closest('dialog').close()
+  if (!e.target.closest('.menu')) closeMenus()
+})
+function closeMenus() { for (const m of document.querySelectorAll('.menu-list')) m.hidden = true }
 
-// ---------- views ----------
+// ---------------------------------------------------------------- agents
 
-function show(view) {
-  for (const v of ['setup', 'list', 'agentView']) $(v).hidden = v !== view
-  $('back').hidden = view !== 'agentView'
-  $('label').hidden = view !== 'agentView'
-  if (view !== 'agentView') $('title').textContent = 'Freefall Control'
-}
+const agents = new Map() // id -> Agent
 
-function route() {
-  if (!settings.key) {
-    closeAgent()
-    $('apiInput').value = settings.api || ''
-    return show('setup')
+class Agent {
+  constructor(info) {
+    this.id = info.id
+    this.info = info
+    this.closed = false
+    this.everConnected = false
+    this.reset()
+    this.connect()
   }
-  const m = location.hash.match(/^#agent=(sb-[\w-]+)$/)
-  if (m) return openAgent(m[1])
-  closeAgent()
-  show('list')
-  loadAgents()
-}
-window.addEventListener('hashchange', route)
 
-$('saveKey').onclick = async () => {
-  const key = $('keyInput').value.trim()
-  const apiUrl = $('apiInput').value.trim()
-  if (!key) return ($('setupError').textContent = 'Paste an API key first.')
-  const before = settings
-  settings = { key, api: apiUrl || undefined }
-  try {
-    await api('/v1/sandboxes')
-  } catch (e) {
-    settings = before
-    return ($('setupError').textContent = e.status === 401 ? 'That key was not accepted.' : 'Could not reach PillDrops: ' + e.message)
+  get name() { return settings.names[this.id] || 'Agent ' + this.id.slice(-5) }
+
+  reset() {
+    this.tasks = new Map() // id -> {id, title, state, start, end, steps, summary}
+    this.queue = [] // [{qid, text}] waiting in the panel
+    this.active = null
+    this.label = 'Listening'
+    this.connected = false
+    this.lastDone = ''
+    this.recording = null
+    this.recSince = 0
+    this.log = []
   }
-  saveSettings(settings)
-  $('keyInput').value = ''
-  $('setupError').textContent = ''
-  location.hash = ''
-  route()
+
+  status() {
+    if (!this.connected) {
+      if (this.everConnected) return { key: 'offline', text: 'Reconnecting' }
+      // A desktop made in the last few minutes is still installing Freefall.
+      const fresh = Date.now() - Date.parse(this.info.created_at || 0) < 180000
+      return { key: 'starting', text: fresh ? 'Starting' : 'Connecting' }
+    }
+    if (this.active) return this.label === 'Thinking' ? { key: 'thinking', text: 'Thinking' } : { key: 'working', text: 'Working' }
+    return { key: 'idle', text: 'Idle' }
+  }
+
+  activeTask() { return this.active ? this.tasks.get(this.active) : null }
+
+  async connect() {
+    if (this.closed) return
+    try {
+      const detail = await api(`/v1/sandboxes/${this.id}`)
+      Object.assign(this.info, detail)
+      const { token } = await api(`/v1/sandboxes/${this.id}/preview-token?port=${PANEL_PORT}`)
+      this.base = detail.url ? new URL(detail.url).origin : `https://${PANEL_PORT}-${this.id}.pilldrops.app`
+      this.token = token
+    } catch (e) {
+      if (e.status === 404) { this.gone = true; changed(this); return }
+      return this.retry()
+    }
+    if (this.closed) return
+    this.reset()
+    const es = this.es = new EventSource(this.url('/events'))
+    es.onopen = () => { this.connected = true; this.everConnected = true; this.since = nowSec() - 3; changed(this) }
+    es.onmessage = m => { this.onEvent(JSON.parse(m.data)); changed(this) }
+    // A sandbox that is still starting answers with an error page, which ends an
+    // EventSource for good: try again until the panel is up.
+    es.onerror = () => {
+      this.connected = false
+      changed(this)
+      if (es.readyState === EventSource.CLOSED) this.retry()
+    }
+    changed(this)
+  }
+
+  retry() {
+    clearTimeout(this.retryTimer)
+    if (!this.closed) this.retryTimer = setTimeout(() => this.connect(), 4000)
+  }
+
+  close() {
+    this.closed = true
+    clearTimeout(this.retryTimer)
+    if (this.es) this.es.close()
+    if (this.screen) URL.revokeObjectURL(this.screen)
+  }
+
+  url(path, extra = '') { return `${this.base}${path}?token=${encodeURIComponent(this.token)}${extra}` }
+
+  post(path, body) {
+    return fetch(this.url(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' },
+      body: JSON.stringify(body || {}),
+    })
+  }
+
+  addLog(text, cls) {
+    this.log.push({ text, cls })
+    if (this.log.length > 300) this.log.shift()
+  }
+
+  onEvent(e) {
+    // Events replayed from before this connection must not speak or notify again.
+    const live = !e.at || e.at >= this.since
+    switch (e.type) {
+      case 'request': this.addLog('> ' + e.text, 'me'); break
+      case 'queue': this.queue = e.items; break
+      case 'task': {
+        const t = this.tasks.get(e.id) || { id: e.id, steps: [], start: e.at || nowSec() }
+        Object.assign(t, { title: e.title, state: e.state })
+        this.tasks.set(e.id, t)
+        if (e.state === 'active') this.active = e.id
+        else {
+          t.end = e.at || nowSec()
+          if (this.active === e.id) this.active = null
+          if (e.state === 'done') this.lastDone = t.summary || t.title
+          if (e.state === 'stopped') this.addLog('stopped: ' + e.title, 'err')
+          if (live) finished(this, t)
+        }
+        break
+      }
+      case 'label': this.label = e.label; break
+      case 'command': {
+        const t = this.activeTask()
+        const done = e.line.match(/^done\s+"(.*)"$/)
+        if (done) {
+          const s = done[1].replace(/\\"/g, '"')
+          if (t) t.summary = s
+          this.addLog('done: ' + s, 'say')
+          break
+        }
+        if (/^wait\s/.test(e.line)) break
+        if (t) t.steps.push({ line: e.line, cmd: e.cmd_id, ok: true })
+        this.addLog(e.line)
+        break
+      }
+      case 'result':
+        if (!e.ok) {
+          const step = this.activeTask()?.steps.find(s => s.cmd === e.cmd_id)
+          if (step) step.ok = false
+          this.addLog('failed: ' + (e.error || e.cmd_id), 'err')
+        }
+        break
+      case 'say':
+        this.addLog(e.text, 'say')
+        if (live) speakFor(this, e.text)
+        break
+      case 'error': this.addLog('error: ' + (e.message || e.code), 'err'); break
+      case 'log': this.addLog(e.text.replace(/^confirm true: /, 'approved: '), 'sys'); break
+      case 'recording':
+        if (e.file && e.file !== this.recording) this.recSince = e.at || nowSec()
+        this.recording = e.file || null
+        if (e.saved) {
+          this.addLog(`recording saved: ${e.saved}`, 'sys')
+          if (live) toast(`${this.name}: recording saved. Open Recordings to download it.`)
+        }
+        break
+      case 'client':
+        if (e.state === 'connected') { this.label = 'Listening'; this.addLog('Freefall connected.', 'sys') }
+        else {
+          // Without a client the brain cannot act, so what ran is over.
+          for (const t of this.tasks.values()) if (t.state === 'active') { t.state = 'stopped'; t.end = e.at || nowSec() }
+          this.active = null
+          this.addLog('Freefall restarting…', 'sys')
+        }
+        break
+      case 'info': if (/^error:/.test(e.text || '')) this.addLog(e.text, 'err'); break
+    }
+  }
+
+  statusText() {
+    const t = this.activeTask()
+    let s
+    if (t) {
+      const last = t.steps.at(-1)
+      s = `${this.name} is working on: ${t.title}. ${t.steps.length} steps in ${dur(nowSec() - t.start)}${last ? `, the last was ${last.line}` : ''}.`
+    } else {
+      s = this.lastDone ? `${this.name} is idle. Last done: ${this.lastDone.replace(/\.$/, '')}.` : `${this.name} is idle and waiting for a task.`
+    }
+    if (this.queue.length) s += ` ${this.queue.length} queued: ${this.queue.map(q => q.text).join('; ')}.`
+    return s
+  }
+
+  caption() {
+    const t = this.activeTask()
+    if (t) { const last = t.steps.at(-1); return { task: t.title, step: last ? `Step ${t.steps.length}: ${last.line}` : 'Thinking…' } }
+    return this.lastDone ? { task: 'Idle', step: 'Last: ' + this.lastDone } : null
+  }
 }
 
-$('settingsBtn').onclick = () => {
-  $('settingsWho').textContent = settings.key ? `Connected to ${apiBase()}.` : 'Not connected.'
-  $('settingsDialog').showModal()
+function finished(agent, task) {
+  const what = task.state === 'done' ? 'finished' : 'stopped'
+  const body = task.summary || task.title
+  if (task.state === 'done' && task.summary) speakFor(agent, task.summary)
+  const looking = !document.hidden && view.name === 'agent' && view.id === agent.id
+  if (!looking) toast(`${agent.name} ${what}: ${body}`, task.state !== 'done')
+  if (settings.notify && 'Notification' in window && Notification.permission === 'granted' && (document.hidden || !looking)) {
+    new Notification(`${agent.name} ${what}`, { body, icon: 'icon-192.png', tag: agent.id })
+  }
 }
-$('settingsClose').onclick = () => $('settingsDialog').close()
-$('signOut').onclick = () => {
-  settings = {}
-  try { localStorage.removeItem(STORE) } catch { /* nothing stored */ }
-  $('settingsDialog').close()
-  location.hash = ''
-  route()
-}
-$('back').onclick = () => { location.hash = '' }
 
-// ---------- agents list ----------
+function speak(text) {
+  if (!settings.speak || !window.speechSynthesis) return
+  speechSynthesis.cancel()
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text))
+}
+function speakFor(agent, text) { if (view.id === agent.id) speak(text) }
 
 const isAgent = s => s.template === 'desktop' && Number(s.public_port) === PANEL_PORT
+let listError = ''
+let loadedOnce = false
 
 async function loadAgents() {
-  $('listStatus').textContent = 'Loading…'
   try {
     const d = await api('/v1/sandboxes')
-    const agents = (Array.isArray(d) ? d : d.sandboxes || []).filter(isAgent)
-      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-    const box = $('agents')
-    box.replaceChildren(...agents.map(card))
-    $('listStatus').textContent = agents.length ? '' : 'No agents yet. Press New agent to start one (about a minute).'
+    const found = (Array.isArray(d) ? d : d.sandboxes || []).filter(isAgent)
+    const ids = new Set(found.map(s => s.id))
+    for (const s of found) {
+      if (agents.has(s.id)) Object.assign(agents.get(s.id).info, s)
+      else agents.set(s.id, new Agent(s))
+    }
+    for (const [id, a] of agents) if (!ids.has(id)) { a.close(); agents.delete(id) }
+    listError = ''
   } catch (e) {
-    if (e.status === 401) { settings = {}; saveSettings(settings); return route() }
-    $('listStatus').textContent = 'Could not load agents: ' + e.message
+    if (e.status === 401) { settings.key = ''; saveSettings(); return route() }
+    listError = 'Could not load your agents: ' + e.message
   }
+  loadedOnce = true
+  changed()
+}
+setInterval(() => { if (settings.key && !document.hidden) loadAgents() }, 30000)
+
+function sortedAgents() {
+  return [...agents.values()].sort((a, b) => String(b.info.created_at).localeCompare(String(a.info.created_at)))
 }
 
-function card(s) {
-  const open = el('button', { type: 'button', className: 'primary', textContent: 'Open', onclick: () => { location.hash = 'agent=' + s.id } })
-  const del = el('button', { type: 'button', className: 'danger', textContent: 'Delete', onclick: () => deleteAgent(s.id) })
-  return el('div', { className: 'card agent-card stack' },
-    el('h3', { textContent: s.id }),
-    el('div', { className: 'small muted', textContent: `Started ${ago(s.created_at)} · ${left(s.expires_at) || 'no end time'}` }),
-    el('div', { className: 'row' }, el('span', { className: 'chip' + (s.state === 'running' ? '' : ' idle'), textContent: s.state || 'unknown' }), open, del))
-}
+// ---------------------------------------------------------------- actions
 
-async function deleteAgent(id) {
-  if (!await confirmBox(`Delete ${id}? Its desktop and recordings are removed for good.`, 'Delete')) return
-  try {
-    await api(`/v1/sandboxes/${id}`, { method: 'DELETE' })
-  } catch (e) {
-    $('listStatus').textContent = 'Could not delete: ' + e.message
-  }
-  if (location.hash) location.hash = ''
-  else loadAgents()
-}
-
-$('refresh').onclick = loadAgents
-
-$('newAgent').onclick = async () => {
-  const btn = $('newAgent')
-  btn.disabled = true
-  $('listStatus').textContent = 'Checking your model key…'
+async function newAgent() {
   try {
     const secrets = await api('/v1/secrets')
     const names = (Array.isArray(secrets) ? secrets : secrets.secrets || []).map(s => s.name)
-    if (!names.includes('ANTHROPIC_API_KEY') && !await askForModelKey()) {
-      $('listStatus').textContent = ''
-      return
-    }
-    $('listStatus').textContent = 'Starting a new agent…'
+    if (!names.includes('ANTHROPIC_API_KEY') && !await askForModelKey()) return
+    toast('Starting a new agent… it is ready in about a minute.')
     const sb = await api('/v1/sandboxes', {
       method: 'POST',
       body: JSON.stringify({
@@ -183,17 +352,16 @@ $('newAgent').onclick = async () => {
         setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: ['ANTHROPIC_API_KEY'],
       }),
     })
+    if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
     location.hash = 'agent=' + sb.id
   } catch (e) {
-    $('listStatus').textContent = 'Could not start an agent: ' + e.message
-  } finally {
-    btn.disabled = false
+    toast('Could not start an agent: ' + e.message, true)
   }
 }
 
 function askForModelKey() {
   return new Promise(resolve => {
-    const d = $('keyDialog')
+    const d = $('dlgKey')
     $('keyError').textContent = ''
     $('anthropicKey').value = ''
     $('keyCancel').onclick = () => { d.close(); resolve(false) }
@@ -213,445 +381,653 @@ function askForModelKey() {
   })
 }
 
-// ---------- one agent ----------
-
-class Agent {
-  constructor(id) {
-    this.id = id
-    this.closed = false
-    this.reset()
+async function deleteAgent(agent) {
+  if (!await confirmBox(`${agent.name} (${agent.id}) and its recordings are removed for good.`, 'Delete agent', true)) return
+  try {
+    await api(`/v1/sandboxes/${agent.id}`, { method: 'DELETE' })
+    agent.close()
+    agents.delete(agent.id)
+    delete settings.names[agent.id]
+    saveSettings()
+    toast(`${agent.name} deleted.`)
+  } catch (e) {
+    return toast('Could not delete: ' + e.message, true)
   }
-
-  reset() {
-    this.tasks = new Map() // id -> {title, state, steps, last, summary}
-    this.queued = []
-    this.active = null
-    this.label = 'connecting'
-    this.lastDone = ''
-    this.recording = null
-    this.recSince = 0
-    $('log').replaceChildren()
-  }
-
-  async connect() {
-    if (this.closed) return
-    try {
-      const detail = await api(`/v1/sandboxes/${this.id}`)
-      this.expires = detail.expires_at
-      const { token } = await api(`/v1/sandboxes/${this.id}/preview-token?port=${PANEL_PORT}`)
-      this.base = detail.url ? new URL(detail.url).origin : `https://${PANEL_PORT}-${this.id}.pilldrops.app`
-      this.token = token
-    } catch (e) {
-      if (e.status === 404) return boot('This agent no longer exists.')
-      boot('Could not reach PillDrops: ' + e.message)
-      return this.retry()
-    }
-    if (this.closed) return
-    this.reset()
-    const es = this.es = new EventSource(this.url('/events'))
-    es.onopen = () => boot(null)
-    es.onmessage = m => { this.onEvent(JSON.parse(m.data)); render() }
-    // A sandbox that is still starting answers with an error page, which ends
-    // an EventSource for good; try again until the panel is up.
-    es.onerror = () => {
-      if (es.readyState !== EventSource.CLOSED) return boot('Reconnecting…')
-      boot('Starting Freefall… the first start takes about a minute.')
-      this.retry()
-    }
-    render()
-  }
-
-  retry() {
-    clearTimeout(this.retryTimer)
-    this.retryTimer = setTimeout(() => this.connect(), 4000)
-  }
-
-  close() {
-    this.closed = true
-    clearTimeout(this.retryTimer)
-    if (this.es) this.es.close()
-  }
-
-  url(path, extra = '') {
-    return `${this.base}${path}?token=${encodeURIComponent(this.token)}${extra}`
-  }
-
-  post(path, body) {
-    return fetch(this.url(path), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' },
-      body: JSON.stringify(body || {}),
-    })
-  }
-
-  onEvent(e) {
-    switch (e.type) {
-      case 'queued': this.queued.push(e.text); log('queued: ' + e.text, 'sys'); break
-      case 'request': { const i = this.queued.indexOf(e.text); if (i >= 0) this.queued.splice(i, 1); break }
-      case 'task': {
-        const t = this.tasks.get(e.id) || { steps: 0, last: '' }
-        Object.assign(t, { title: e.title, state: e.state })
-        this.tasks.set(e.id, t)
-        if (e.state === 'active') this.active = e.id
-        else if (this.active === e.id) { this.active = null; if (e.state === 'done') this.lastDone = t.summary || t.title }
-        if (e.state === 'stopped') log('stopped: ' + e.title, 'err')
-        break
-      }
-      case 'label': this.label = e.label; break
-      case 'command': {
-        const t = this.active && this.tasks.get(this.active)
-        const done = e.line.match(/^done\s+"(.*)"$/)
-        if (done) {
-          const s = done[1].replace(/\\"/g, '"')
-          if (t) { t.summary = s; t.last = 'done' }
-          log('done: ' + s, 'say')
-          say(s)
-          break
-        }
-        if (/^wait\s/.test(e.line)) break
-        if (t) { t.steps++; t.last = e.line }
-        log(e.line)
-        break
-      }
-      case 'result': if (!e.ok) log('failed: ' + (e.error || e.cmd_id), 'err'); break
-      case 'say': log(e.text, 'say'); say(e.text); break
-      case 'error': log('error: ' + (e.message || e.code), 'err'); break
-      case 'log': log(e.text.replace(/^confirm true: /, 'approved: '), 'sys'); break
-      case 'recording':
-        if (e.file && e.file !== this.recording) this.recSince = Date.now()
-        this.recording = e.file || null
-        if (e.saved) log(`Recording saved: ${e.saved} (open Recordings to download it)`, 'sys')
-        break
-      case 'client':
-        if (e.state === 'connected') { this.label = 'Listening'; log('Freefall connected.', 'sys') }
-        else {
-          // The session ended: without a client the brain cannot act, so what ran or waited is over.
-          for (const t of this.tasks.values()) if (t.state === 'active') t.state = 'stopped'
-          this.queued = []
-          this.active = null
-          this.label = 'reconnecting'
-          log('Freefall restarting…', 'sys')
-        }
-        break
-      case 'info': if (/^error:/.test(e.text || '')) log(e.text, 'err'); break
-    }
-  }
-
-  statusText() {
-    const t = this.active && this.tasks.get(this.active)
-    let s = t ? `Working on: ${t.title}. ${t.steps} steps so far${t.last ? `, the last was ${t.last}` : ''}.`
-      : this.lastDone ? `I'm idle. Last done: ${this.lastDone.replace(/\.$/, '')}.` : `I'm idle and waiting for a request.`
-    if (this.queued.length) s += ` ${this.queued.length} more queued: ${this.queued.join('; ')}.`
-    return s
-  }
-
-  caption() {
-    const t = this.active && this.tasks.get(this.active)
-    if (t) return { task: t.title, step: t.last ? `step ${t.steps}: ${t.last}` : 'thinking…' }
-    return this.lastDone ? { task: 'Idle', step: 'Last: ' + this.lastDone } : null
-  }
+  location.hash = 'all'
 }
 
-let agent = null
-
-function openAgent(id) {
-  if (agent && agent.id === id) return
-  closeAgent()
-  show('agentView')
-  $('title').textContent = 'Agent ' + id.slice(-8)
-  $('screen').removeAttribute('src')
-  boot('Connecting…')
-  agent = new Agent(id)
-  agent.connect()
-  refreshScreen()
-}
-
-function closeAgent() {
-  if (agent) agent.close()
-  agent = null
-  if (pip) closePip()
-}
-
-function boot(text) {
-  $('boot').hidden = !text
-  if (text) $('boot').textContent = text
-}
-
-function log(text, cls) {
-  const box = $('log')
-  box.append(el('li', { textContent: text, className: cls || '' }))
-  while (box.children.length > 300) box.firstChild.remove()
-  box.parentElement.scrollTop = box.parentElement.scrollHeight
-}
-
-function say(text) {
-  if (!$('speak').checked || !window.speechSynthesis) return
-  speechSynthesis.cancel()
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text))
-}
-
-function hint(text) { $('hint').textContent = text }
-
-function render() {
-  if (!agent) return
-  const a = agent
-  const chip = $('label')
-  chip.textContent = a.label
-  chip.className = 'chip' + (a.label === 'Listening' ? ' idle' : /reconnecting|offline/.test(a.label) ? ' off' : '')
-  const t = a.active && a.tasks.get(a.active)
-  const now = $('now')
-  now.replaceChildren()
-  if (t) {
-    now.append('Working on ', el('b', { textContent: t.title }))
-    if (t.last) now.append(` · step ${t.steps}: ${t.last}`)
-  } else {
-    now.append(a.lastDone ? `Idle. Last: ${a.lastDone}` : 'Idle. Waiting for a request.')
-  }
-  if (a.queued.length) now.append(` · ${a.queued.length} queued`)
-  if (a.expires) now.append(el('div', { className: 'small', textContent: 'Desktop ' + left(a.expires) }))
-
-  const rows = [...a.queued.map(title => ({ title, state: 'queued' })), ...[...a.tasks.values()].reverse()]
-  $('tasks').replaceChildren(...(rows.length ? rows.slice(0, 12).map(r => el('li', {},
-    el('span', { className: 'state ' + r.state, textContent: r.state }), el('span', { textContent: r.title })))
-    : [el('li', { className: 'muted', textContent: 'No tasks yet.' })]))
-
-  const cap = a.caption()
-  $('caption').replaceChildren(...(cap ? [el('b', { textContent: cap.task }), el('br'), cap.step] : []))
-  $('stop').disabled = !a.active
-  $('recBadge').hidden = !a.recording
-  const rec = $('rec')
-  rec.className = a.recording ? 'rec-on' : ''
-  rec.textContent = a.recording ? `■ Stop recording ${clock(Date.now() - a.recSince)}` : '● Record'
-  renderPip()
-}
-
-const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
-setInterval(() => { if (agent && agent.recording) render() }, 1000)
-
-// ---------- live screen ----------
-
-let screenUrl = null
-
-// One fetch per frame; the blob URL feeds the page, the PiP window and the PiP canvas.
-async function refreshScreen() {
-  const a = agent
-  if (!a) return
-  const visible = !document.hidden || pip
-  if (a.base && visible) {
-    try {
-      const r = await fetch(a.url('/screen.jpg', '&t=' + Date.now()))
-      if (r.ok && a === agent) {
-        const next = URL.createObjectURL(await r.blob())
-        await new Promise(res => { const i = $('screen'); i.onload = i.onerror = res; i.src = next })
-        if (screenUrl) URL.revokeObjectURL(screenUrl)
-        screenUrl = next
-        if (pip && pip.img) pip.img.src = next
-        drawPipCanvas()
-      }
-    } catch { /* not up yet; the next round tries again */ }
-  }
-  if (a === agent) setTimeout(refreshScreen, visible ? 700 : 1500)
-}
-
-// ---------- requests, stop, status ----------
-
-async function request(text) {
+async function request(agent, text) {
   text = text.trim()
-  if (!text || !agent) return
-  log('> ' + text, 'me')
-  if (STATUS.test(text)) { const s = agent.statusText(); log(s, 'say'); say(s); return }
-  if (STOP.test(text)) return stopTask()
+  if (!text) return
+  if (!agent) return toast('Start an agent first.', true)
+  if (STATUS_RE.test(text)) {
+    const s = agent.statusText()
+    agent.addLog(s, 'say')
+    toast(s)
+    speakFor(agent, s)
+    return changed(agent)
+  }
+  if (STOP_RE.test(text)) return stopTask(agent)
   try {
     const r = await agent.post('/request', { text })
     if (!r.ok) throw new Error()
+    const { queued } = await r.json()
+    if (queued) toast(`Queued on ${agent.name}. It starts when the current task ends.`)
   } catch {
-    log('Not sent: Freefall is not connected yet. Try again in a moment.', 'err')
+    toast(`${agent.name} is not connected yet. Try again in a moment.`, true)
   }
 }
-function stopTask() {
-  if (agent && agent.active) { agent.post('/stop', { id: agent.active }); log('Stopping the current task…', 'sys') }
+
+function stopTask(agent) {
+  if (!agent?.active) return toast('Nothing is running.')
+  agent.post('/stop', { id: agent.active })
+  toast(`Stopping ${agent.name}'s task…`)
 }
 
-$('ask').onsubmit = ev => { ev.preventDefault(); request($('text').value); $('text').value = '' }
-$('statusBtn').onclick = () => request('status')
-$('stop').onclick = stopTask
-$('stopAll').onclick = () => { if (agent) { agent.post('/stop-all'); log('Stopping everything…', 'sys') } }
+function stopAll(agent) {
+  agent.post('/stop-all')
+  toast(`Stopping everything on ${agent.name} and clearing its queue…`)
+}
 
-// ---------- recording ----------
+// The free agent with the shortest queue, so a task starts as soon as possible.
+function pickAgent() {
+  const ready = sortedAgents().filter(a => a.connected)
+  ready.sort((a, b) => (!!a.active - !!b.active) || (a.queue.length - b.queue.length))
+  return ready[0]
+}
 
-$('rec').onclick = async () => {
-  if (!agent || !agent.base) return
+async function toggleRecord(agent) {
   const r = await agent.post(agent.recording ? '/record/stop' : '/record/start').catch(() => null)
   if (!r || !r.ok) {
     const b = r ? await r.json().catch(() => ({})) : {}
-    hint(b.error || 'Could not reach the recorder.')
+    toast(b.error || 'Could not reach the recorder.', true)
   }
 }
 
-$('recordings').onclick = async () => {
-  if (!agent || !agent.base) return
+async function showRecordings(agent) {
   const list = $('recList')
-  list.replaceChildren(el('li', { className: 'muted', textContent: 'Loading…' }))
-  $('recDialog').showModal()
+  list.replaceChildren(h('li', { class: 'muted' }, 'Loading…'))
+  $('dlgRec').showModal()
   try {
     const d = await (await fetch(agent.url('/recordings'))).json()
-    list.replaceChildren(...(d.files.length ? d.files.map(f => el('li', {},
-      el('span', { textContent: `${f.name} · ${(f.bytes / 1048576).toFixed(1)} MB` }),
-      el('a', { className: 'btn', href: agent.url('/recordings/' + f.name), target: '_blank', rel: 'noopener', textContent: 'Download' })))
-      : [el('li', { className: 'muted', textContent: 'No recordings yet. Press Record while Freefall works.' })]))
+    list.replaceChildren(...(d.files.length ? d.files.map(f => h('li', {},
+      h('span', {}, f.name.replace(/^freefall-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)\.mp4$/, '$1-$2-$3 $4:$5:$6 UTC'), h('span', { class: 'muted small' }, ` · ${(f.bytes / 1048576).toFixed(1)} MB`)),
+      h('a', { class: 'btn sm', href: agent.url('/recordings/' + f.name), target: '_blank', rel: 'noopener' }, 'Download')))
+      : [h('li', { class: 'muted' }, 'No recordings yet. Press Record while the agent works.')]))
   } catch {
-    list.replaceChildren(el('li', { className: 'error', textContent: 'Could not load the recordings.' }))
+    list.replaceChildren(h('li', {}, 'Could not load the recordings.'))
   }
 }
-$('recClose').onclick = () => $('recDialog').close()
 
-// ---------- voice ----------
+async function takeControl(agent) {
+  const win = window.open('about:blank', '_blank') // opened now so a popup blocker allows it
+  try {
+    const { token } = await api(`/v1/sandboxes/${agent.id}/preview-token?port=${DESKTOP_PORT}`)
+    const base = agent.info.desktop_url ? new URL(agent.info.desktop_url).origin : `https://${DESKTOP_PORT}-${agent.id}.pilldrops.app`
+    if (win) { win.opener = null; win.location.href = `${base}/?token=${encodeURIComponent(token)}&resize=remote` }
+    toast('The desktop opened in a new tab. Stop the agent first so you do not both use the mouse.')
+  } catch (e) {
+    if (win) win.close()
+    toast('Could not open the desktop: ' + e.message, true)
+  }
+}
+
+function rename(agent) {
+  const d = $('dlgRename')
+  $('renameInput').value = agent.name
+  $('renameSave').onclick = () => {
+    const v = $('renameInput').value.trim()
+    if (v) settings.names[agent.id] = v
+    else delete settings.names[agent.id]
+    saveSettings()
+    d.close()
+    changed(agent)
+  }
+  d.showModal()
+  $('renameInput').select()
+}
+
+// ---------------------------------------------------------------- voice
 
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
 let rec = null
-let heard = ''
+let composer = null // {input, submit(text)} of the view on screen
 
 function talkStart(button) {
-  if (rec || !Recognition) return
-  heard = ''
+  if (rec || !Recognition || !composer) return
+  const target = composer
+  let heard = ''
   rec = new Recognition()
   rec.lang = navigator.language || 'en-US'
   rec.interimResults = true
   rec.continuous = true
-  rec.onresult = r => { heard = [...r.results].map(x => x[0].transcript).join(' '); $('text').value = heard }
-  rec.onerror = r => { if (r.error !== 'aborted') hint('Voice error: ' + r.error) }
+  rec.onresult = r => { heard = [...r.results].map(x => x[0].transcript).join(' '); target.input.value = heard }
+  rec.onerror = r => {
+    if (r.error === 'not-allowed') toast('Allow the microphone for this site to use voice.', true)
+    else if (r.error !== 'aborted' && r.error !== 'no-speech') toast('Voice error: ' + r.error, true)
+  }
   rec.onend = () => {
     rec = null
-    for (const b of talkButtons()) { b.classList.remove('on'); b.textContent = 'Hold to talk' }
-    if (heard) { $('text').value = ''; request(heard) }
+    for (const b of document.querySelectorAll('.talk.on')) b.classList.remove('on')
+    if (pip?.talk) pip.talk.classList.remove('on')
+    if (heard) { target.input.value = ''; target.submit(heard) }
   }
   if (window.speechSynthesis) speechSynthesis.cancel()
   rec.start()
   button.classList.add('on')
-  button.textContent = 'Listening… release to send'
 }
 function talkEnd() { if (rec) rec.stop() }
-const talkButtons = () => [$('talk'), pip && pip.talk].filter(Boolean)
 
-function bindTalk(button) {
-  button.addEventListener('pointerdown', ev => { ev.preventDefault(); talkStart(button) })
-  button.addEventListener('pointerup', talkEnd)
-  button.addEventListener('pointerleave', talkEnd)
+function talkButton(label) {
+  const b = h('button', { class: 'btn talk', type: 'button', title: 'Hold to talk (or hold Space)', 'aria-label': label }, icon('mic'))
+  if (!Recognition) { b.disabled = true; b.title = 'Voice needs Chrome, Edge or Safari' }
+  b.addEventListener('pointerdown', ev => { ev.preventDefault(); talkStart(b) })
+  b.addEventListener('pointerup', talkEnd)
+  b.addEventListener('pointerleave', talkEnd)
+  return b
 }
 
-if (!Recognition) {
-  $('talk').disabled = true
-  hint('Voice needs Chrome, Edge or Safari. Typing works everywhere.')
-} else {
-  bindTalk($('talk'))
-  hint('Hold the button (or Space when not typing) and speak. Ask “status” any time.')
-  const typing = () => ['INPUT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName)
-  document.addEventListener('keydown', ev => {
-    if (ev.code === 'Space' && !ev.repeat && agent && !typing() && !document.querySelector('dialog[open]')) { ev.preventDefault(); talkStart($('talk')) }
+const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
+document.addEventListener('keydown', ev => {
+  if (document.querySelector('dialog[open]')) return
+  if (ev.key === '/' && !typing() && composer) { ev.preventDefault(); composer.input.focus() }
+  if (ev.code === 'Space' && !ev.repeat && !typing() && composer && Recognition) {
+    ev.preventDefault()
+    talkStart(document.querySelector('.talk') || h('button'))
+  }
+})
+document.addEventListener('keyup', ev => { if (ev.code === 'Space' && !typing()) talkEnd() })
+
+// ---------------------------------------------------------------- views
+
+let view = { name: 'none', id: null }
+let els = {} // elements of the mounted view
+
+function route() {
+  if (!settings.key) return mount({ name: 'setup' })
+  if (!loadedOnce) { loadAgents(); return mount({ name: 'loading' }) }
+  const m = location.hash.match(/^#agent=(sb-[\w-]+)$/)
+  if (m && agents.has(m[1])) return mount({ name: 'agent', id: m[1] })
+  if (m) { location.hash = 'all'; return }
+  if (!agents.size) return mount({ name: 'empty' })
+  if (location.hash !== '#all' && agents.size === 1) { location.hash = 'agent=' + agents.keys().next().value; return }
+  mount({ name: 'overview' })
+}
+window.addEventListener('hashchange', route)
+
+function mount(v) {
+  if (view.name === v.name && view.id === v.id) return update()
+  if (pip && v.id !== view.id) closePip()
+  view = v
+  els = {}
+  composer = null
+  closeSidebar()
+  const root = $('view')
+  root.replaceChildren(({ setup: setupView, loading: loadingView, empty: emptyView, overview: overviewView, agent: agentView })[v.name]())
+  renderNav()
+  update()
+}
+
+let pending = false
+function changed() {
+  if (pending) return
+  pending = true
+  requestAnimationFrame(() => {
+    pending = false
+    if (view.name === 'loading' || view.name === 'empty' || (view.name === 'overview' && !agents.size)) return route()
+    if (view.name === 'agent' && !agents.has(view.id)) return route()
+    renderNav()
+    update()
   })
-  document.addEventListener('keyup', ev => { if (ev.code === 'Space' && !typing()) talkEnd() })
+}
+setInterval(() => { if (view.name === 'agent' || view.name === 'overview') update() }, 1000)
+
+function pillFor(agent) {
+  const s = agent.status()
+  return h('span', { class: 'pill s-' + s.key }, h('span', { class: 'dot' }), s.text)
 }
 
-// ---------- picture-in-picture ----------
+// Sidebar ----------------------------------------------------------------
 
-let pip = null // {win, img, cap, chip, talk} for a PiP window, or {canvas, ctx, video} for video PiP
+let navSig = ''
+function renderNav() {
+  const list = sortedAgents()
+  const sig = JSON.stringify([view.name, view.id, list.map(a => [a.id, a.name, a.status().key, a.activeTask()?.title, a.queue.length, a.lastDone])])
+  if (sig === navSig) return
+  navSig = sig
+  const nav = $('nav')
+  if (!settings.key) return nav.replaceChildren()
+  nav.replaceChildren(
+    h('button', { class: 'nav-item' + (view.name === 'overview' ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'all' } },
+      icon('grid'), h('div', {}, h('div', { class: 't' }, 'All agents'), h('div', { class: 'sub' }, `${list.length} running · ${list.filter(a => a.active).length} busy`))),
+    h('div', { class: 'nav-title' }, 'Agents', h('button', { class: 'btn ghost icon sm', type: 'button', title: 'New agent', 'aria-label': 'New agent', onclick: newAgent }, icon('plus'))),
+    ...list.map(a => {
+      const t = a.activeTask()
+      const sub = t ? t.title : a.queue.length ? `${a.queue.length} queued` : a.status().key === 'starting' ? a.status().text + '…' : a.lastDone ? 'Done: ' + a.lastDone : 'Idle'
+      return h('button', { class: 'nav-item' + (view.id === a.id ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'agent=' + a.id } },
+        h('span', { class: 'pill s-' + a.status().key, style: 'padding:0;background:none' }, h('span', { class: 'dot' })),
+        h('div', {}, h('div', { class: 't' }, a.name), h('div', { class: 'sub' }, sub)))
+    }),
+    ...(list.length ? [] : [h('p', { class: 'small muted', style: 'padding: 0 8px' }, 'No agents yet.')]),
+  )
+}
+
+function openSidebar() { $('sidebar').classList.add('open'); $('scrim').classList.add('open') }
+function closeSidebar() { $('sidebar').classList.remove('open'); $('scrim').classList.remove('open') }
+$('menuBtn').onclick = openSidebar
+$('scrim').onclick = closeSidebar
+$('helpBtn').onclick = () => $('dlgHelp').showModal()
+$('settingsBtn').onclick = () => {
+  $('settingsWho').textContent = settings.key ? `Connected to ${apiBase()}. Your API key is stored in this browser only.` : 'Not connected.'
+  $('setSpeak').checked = settings.speak
+  $('setNotify').checked = settings.notify
+  $('dlgSettings').showModal()
+}
+$('setSpeak').onchange = e => { settings.speak = e.target.checked; saveSettings() }
+$('setNotify').onchange = async e => {
+  if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
+    if (await Notification.requestPermission() !== 'granted') {
+      e.target.checked = false
+      return toast('Notifications are blocked for this site in the browser settings.', true)
+    }
+  }
+  if (e.target.checked && !('Notification' in window)) { e.target.checked = false; return toast('This browser has no notifications.', true) }
+  settings.notify = e.target.checked
+  saveSettings()
+}
+$('signOut').onclick = () => {
+  for (const a of agents.values()) a.close()
+  agents.clear()
+  settings = { speak: settings.speak, notify: settings.notify, names: settings.names }
+  saveSettings()
+  loadedOnce = false
+  $('dlgSettings').close()
+  location.hash = ''
+  route()
+}
+
+// Setup ------------------------------------------------------------------
+
+function setupView() {
+  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'pd_…', 'aria-label': 'PillDrops API key' })
+  const apiUrl = h('input', { type: 'url', placeholder: 'https://pilldrops.com', value: settings.api || '', 'aria-label': 'API URL' })
+  const err = h('p', { class: 'small', style: 'color: var(--bad); min-height: 1.5em' })
+  const go = h('button', { class: 'btn primary', type: 'submit' }, 'Connect')
+  return h('div', { class: 'page' }, h('div', { class: 'hero' },
+    h('img', { src: 'icon-192.png', alt: '' }),
+    h('h1', {}, 'Your computer-use agents, in your pocket'),
+    h('p', { class: 'muted' }, 'Freefall Control runs Freefall agents on cloud desktops. Talk to them, give them tasks, watch them work, record it.'),
+    h('div', { class: 'steps' },
+      h('div', { class: 'step' }, h('b', { class: 'n' }, '1'), h('div', {}, h('b', {}, 'Connect PillDrops. '), 'Create an API key in the ', h('a', { href: 'https://pilldrops.com/dashboard', target: '_blank', rel: 'noopener' }, 'PillDrops dashboard'), ' and paste it below.')),
+      h('div', { class: 'step' }, h('b', { class: 'n' }, '2'), h('div', {}, h('b', {}, 'Start an agent. '), 'It gets its own Linux desktop, ready in about a minute.')),
+      h('div', { class: 'step' }, h('b', { class: 'n' }, '3'), h('div', {}, h('b', {}, 'Tell it what to do. '), 'Type or hold the microphone and speak.'))),
+    h('form', { class: 'card pad', style: 'text-align:left', onsubmit: async ev => {
+      ev.preventDefault()
+      if (!key.value.trim()) return (err.textContent = 'Paste an API key first.')
+      const before = { ...settings }
+      settings.key = key.value.trim()
+      settings.api = apiUrl.value.trim() || undefined
+      go.disabled = true
+      try {
+        await api('/v1/sandboxes')
+      } catch (e) {
+        settings = before
+        go.disabled = false
+        return (err.textContent = e.status === 401 ? 'That key was not accepted.' : 'Could not reach PillDrops: ' + e.message)
+      }
+      saveSettings()
+      route()
+    } },
+      h('label', { class: 'field' }, 'PillDrops API key'), key,
+      h('details', { class: 'small', style: 'margin-top:8px' }, h('summary', { class: 'muted' }, 'Self-hosted PillDrops'), h('label', { class: 'field' }, 'API URL'), apiUrl),
+      err,
+      h('div', { class: 'row' }, go, h('span', { class: 'small muted' }, 'The key stays in this browser and is sent only to PillDrops.')))))
+}
+
+function loadingView() {
+  return h('div', { class: 'page' }, h('div', { class: 'hero' }, h('div', { class: 'muted' }, 'Loading your agents…')))
+}
+
+function emptyView() {
+  return h('div', { class: 'page' }, h('div', { class: 'hero' },
+    h('img', { src: 'icon-192.png', alt: '' }),
+    h('h1', {}, 'Start your first agent'),
+    h('p', { class: 'muted' }, 'Each agent is a Linux desktop in the cloud that Freefall drives for you. Run one, or several at once.'),
+    listError ? h('p', { style: 'color: var(--bad)' }, listError) : null,
+    h('div', { class: 'row', style: 'justify-content:center; margin-top:18px' },
+      h('button', { class: 'btn primary', type: 'button', onclick: newAgent }, icon('plus'), 'New agent'),
+      h('button', { class: 'btn', type: 'button', onclick: () => $('dlgHelp').showModal() }, icon('help'), 'How it works'))))
+}
+
+// Overview ---------------------------------------------------------------
+
+function overviewView() {
+  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Give a task to your agents…', 'aria-label': 'Task' })
+  const target = h('select', { 'aria-label': 'Which agent', style: 'width:auto; min-width: 180px' })
+  const submit = text => {
+    if (STATUS_RE.test(text.trim()) && target.value === 'auto') {
+      const all = sortedAgents().map(a => a.statusText()).join(' ') || 'No agents yet.'
+      toast(all)
+      return speak(all)
+    }
+    const a = target.value === 'auto' ? pickAgent() : agents.get(target.value)
+    if (!a) return toast('No agent is connected yet.', true)
+    request(a, text)
+    if (!STATUS_RE.test(text.trim())) toast(`Sent to ${a.name}.`)
+  }
+  composer = { input, submit }
+  els.target = target
+  els.grid = h('div', { class: 'grid' })
+  els.tiles = new Map()
+  return h('div', { class: 'page' },
+    h('div', { class: 'page-head' },
+      h('h1', {}, 'All agents'), els.count = h('span', { class: 'muted' }), h('span', { class: 'spacer' }),
+      h('button', { class: 'btn', type: 'button', onclick: loadAgents }, 'Refresh'),
+      h('button', { class: 'btn primary', type: 'button', onclick: newAgent }, icon('plus'), 'New agent')),
+    h('div', { class: 'card composer dispatch' },
+      h('form', { onsubmit: ev => { ev.preventDefault(); submit(input.value); input.value = '' } },
+        talkButton('Hold to talk'), input, target, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
+      h('div', { class: 'chips' }, ...EXAMPLES.slice(0, 4).map(([label, text]) => h('button', { class: 'chip', type: 'button', onclick: () => { input.value = text; input.focus() } }, label)))),
+    els.grid)
+}
+
+function updateOverview() {
+  const list = sortedAgents()
+  els.count.textContent = `${list.length} agent${list.length === 1 ? '' : 's'} · ${list.filter(a => a.active).length} busy`
+  const sig = JSON.stringify(list.map(a => [a.id, a.name]))
+  const reorder = sig !== els.sig
+  if (reorder) {
+    els.sig = sig
+    const sel = els.target.value || 'auto'
+    els.target.replaceChildren(h('option', { value: 'auto' }, 'Any free agent'), ...list.map(a => h('option', { value: a.id }, a.name)))
+    els.target.value = agents.has(sel) || sel === 'auto' ? sel : 'auto'
+  }
+  for (const [id, t] of els.tiles) if (!agents.has(id)) { t.root.remove(); els.tiles.delete(id) }
+  for (const a of list) {
+    let t = els.tiles.get(a.id)
+    if (!t) {
+      const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Task for this agent…', 'aria-label': 'Task for ' + a.name })
+      const open = () => { location.hash = 'agent=' + a.id }
+      t = { img: h('img', { alt: 'Live view of ' + a.name }), pillBox: h('span'), name: h('span'), what: h('div', { class: 'what' }), stop: h('button', { class: 'btn sm', type: 'button', onclick: () => stopTask(a) }, icon('stop'), 'Stop') }
+      t.root = h('div', { class: 'card tile' },
+        h('div', { class: 'shot', onclick: open, title: 'Open ' + a.name }, t.img, t.pillBox),
+        h('div', { class: 'body' },
+          h('div', { class: 'name' }, t.name, h('span', { class: 'spacer' }), t.stop, h('button', { class: 'btn sm', type: 'button', onclick: open }, 'Open')),
+          t.what,
+          h('form', { class: 'mini', onsubmit: ev => { ev.preventDefault(); request(a, input.value); input.value = '' } }, input, h('button', { class: 'btn primary sm', type: 'submit', 'aria-label': 'Send' }, icon('send')))))
+      els.tiles.set(a.id, t)
+    }
+    if (reorder) els.grid.append(t.root) // moving a node would blur a focused input, so only on change
+    t.name.textContent = a.name
+    t.pillBox.replaceChildren(pillFor(a))
+    if (a.screen && t.img.src !== a.screen) t.img.src = a.screen
+    const task = a.activeTask()
+    const last = task?.steps.at(-1)
+    t.what.textContent = task ? `${task.title}${last ? ' — ' + last.line : ''}` : a.queue.length ? `${a.queue.length} queued` : a.status().key === 'starting' ? a.status().text + '…' : a.lastDone ? 'Done: ' + a.lastDone : 'Idle. Give it a task below.'
+    t.stop.hidden = !a.active
+  }
+}
+
+// Agent ------------------------------------------------------------------
+
+function agentView() {
+  const a = agents.get(view.id)
+  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Tell it what to do, or ask “status”…', 'aria-label': 'Task' })
+  composer = { input, submit: text => request(a, text) }
+  els.tab = 'tasks'
+  els.openSteps = new Set()
+  const menuList = h('div', { class: 'card menu-list', hidden: true },
+    h('button', { type: 'button', onclick: () => { closeMenus(); showRecordings(a) } }, icon('film'), 'Recordings'),
+    h('button', { type: 'button', onclick: () => { closeMenus(); takeControl(a) } }, icon('hand'), 'Take control of the desktop'),
+    h('button', { type: 'button', onclick: () => { closeMenus(); rename(a) } }, icon('edit'), 'Rename'),
+    h('hr'),
+    h('button', { type: 'button', onclick: () => { closeMenus(); stopAll(a) } }, icon('stop'), 'Stop all and clear the queue'),
+    h('button', { type: 'button', class: 'danger', onclick: () => { closeMenus(); deleteAgent(a) } }, icon('trash'), 'Delete agent'))
+  els.name = h('h1', {})
+  els.pill = h('span')
+  els.meta = h('span', { class: 'small muted' })
+  els.rec = h('button', { class: 'btn', type: 'button', onclick: () => toggleRecord(a) })
+  els.pip = h('button', { class: 'btn', type: 'button', onclick: () => openPip(a).catch(e => toast('Picture-in-picture failed: ' + e.message, true)) }, icon('pip'), 'PiP')
+  els.img = h('img', { alt: 'Live view of ' + a.name })
+  els.overlay = h('div', { class: 'overlay' })
+  els.badge = h('span', { class: 'badge-rec' }, '● REC')
+  els.caption = h('div', { class: 'caption', 'aria-live': 'polite' })
+  els.stop = h('button', { class: 'btn', type: 'button', onclick: () => stopTask(a) }, icon('stop'), 'Stop')
+  els.body = h('div', { class: 'panel-body' })
+  const tabBtn = (id, label) => h('button', { type: 'button', 'data-tab': id, onclick: () => { els.tab = id; els.bodySig = ''; update() } }, label)
+  els.tabs = h('div', { class: 'tabs', role: 'tablist' }, tabBtn('tasks', 'Tasks'), tabBtn('activity', 'Activity'))
+  return h('div', { class: 'page' },
+    h('div', { class: 'page-head' },
+      els.name, els.pill, els.meta, h('span', { class: 'spacer' }),
+      els.rec, els.pip,
+      h('div', { class: 'menu' },
+        h('button', { class: 'btn icon', type: 'button', 'aria-label': 'More', onclick: ev => { ev.stopPropagation(); const open = menuList.hidden; closeMenus(); menuList.hidden = !open } }, icon('more')),
+        menuList)),
+    h('div', { class: 'agent-grid' },
+      h('div', {},
+        h('div', { class: 'screen' }, els.img, els.badge, els.caption, els.overlay),
+        h('div', { class: 'card composer' },
+          h('form', { onsubmit: ev => { ev.preventDefault(); request(a, input.value); input.value = '' } },
+            talkButton('Hold to talk'), input, els.stop, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
+          h('div', { class: 'chips' }, ...EXAMPLES.map(([label, text]) => h('button', { class: 'chip', type: 'button', onclick: () => {
+            if (text === 'status') return request(a, 'status')
+            input.value = text
+            input.focus()
+          } }, label))))),
+      h('div', { class: 'card' }, els.tabs, els.body)))
+}
+
+function updateAgent() {
+  const a = agents.get(view.id)
+  if (!a) return
+  const s = a.status()
+  els.name.textContent = a.name
+  els.pill.replaceChildren(pillFor(a))
+  const t = a.activeTask()
+  els.meta.textContent = [t ? `${dur(nowSec() - t.start)} on this task` : '', a.queue.length ? `${a.queue.length} queued` : '', left(a.info.expires_at)].filter(Boolean).join(' · ')
+  els.rec.className = 'btn' + (a.recording ? ' rec-on' : '')
+  els.rec.replaceChildren(icon('rec'), a.recording ? `Stop ${dur(nowSec() - a.recSince)}` : 'Record')
+  els.rec.disabled = !a.connected
+  els.pip.replaceChildren(icon('pip'), pip?.agent === a ? 'Close PiP' : 'PiP')
+  els.badge.hidden = !a.recording
+  els.stop.hidden = !a.active
+  if (a.screen && els.img.src !== a.screen) els.img.src = a.screen
+  const cap = a.caption()
+  els.caption.replaceChildren(...(cap ? [h('b', {}, cap.task), cap.step] : []))
+  els.overlay.hidden = a.connected && !!a.screen
+  els.overlay.replaceChildren(h('div', {},
+    a.gone ? 'This agent no longer exists.' : [h('div', { class: 'spinner' }), s.key === 'starting' ? (s.text === 'Starting' ? 'Starting Freefall… the first start takes about a minute.' : 'Connecting…') : a.connected ? 'Loading the screen…' : 'Reconnecting…']))
+  $('mobileTitle').textContent = a.name
+  $('mobilePill').replaceChildren(pillFor(a))
+  for (const b of els.tabs.children) b.classList.toggle('on', b.dataset.tab === els.tab)
+  if (els.tab === 'tasks') renderTasks(a)
+  else renderActivity(a)
+}
+
+function renderTasks(a) {
+  const body = els.body
+  const tasks = [...a.tasks.values()].reverse()
+  const sig = JSON.stringify(['tasks', a.connected, a.queue, tasks.map(t => [t.id, t.state, t.steps.length, t.steps.filter(x => !x.ok).length, t.summary])])
+  if (sig === els.bodySig) return
+  els.bodySig = sig
+  const items = []
+  if (a.queue.length) {
+    items.push(h('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:6px' },
+      h('b', { class: 'small' }, `Queued (${a.queue.length})`),
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => a.post('/queue/clear') }, 'Clear')))
+    for (const q of a.queue) {
+      items.push(h('div', { class: 'task' }, h('div', { class: 'task-head' },
+        h('span', { class: 'tag queued' }, 'Queued'), h('span', { class: 'title' }, q.text),
+        h('button', { class: 'btn ghost icon sm', type: 'button', 'aria-label': 'Remove from queue', title: 'Remove', onclick: () => a.post('/queue/remove', { qid: q.qid }) }, icon('x')))))
+    }
+  }
+  for (const t of tasks) {
+    const time = t.state === 'active' ? 'Running' : dur(t.end - t.start)
+    const steps = h('details', { open: els.openSteps.has(t.id), ontoggle: ev => { if (ev.target.open) els.openSteps.add(t.id); else els.openSteps.delete(t.id) } },
+      h('summary', {}, `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}`),
+      h('ol', {}, ...t.steps.map(s => h('li', { class: s.ok ? '' : 'bad' }, s.line))))
+    items.push(h('div', { class: 'task' },
+      h('div', { class: 'task-head' }, h('span', { class: 'tag ' + t.state }, t.state === 'active' ? 'Running' : t.state === 'done' ? 'Done' : 'Stopped'), h('span', { class: 'title' }, t.title)),
+      h('div', { class: 'meta' }, time),
+      t.summary ? h('div', { class: 'summary' }, t.summary) : null,
+      t.steps.length ? steps : null))
+  }
+  if (!items.length) items.push(h('div', { class: 'empty-note' }, a.connected ? 'No tasks yet. Type or hold the microphone to give it one.' : 'Waiting for the agent to start…'))
+  const keep = body.scrollTop
+  body.replaceChildren(...items)
+  body.scrollTop = keep
+}
+
+function renderActivity(a) {
+  const body = els.body
+  const sig = JSON.stringify(['activity', a.log.length, a.log.at(-1)])
+  if (sig === els.bodySig) return
+  els.bodySig = sig
+  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 30
+  body.replaceChildren(h('ul', { class: 'log' }, ...a.log.slice(-200).map(l => h('li', { class: l.cls || '' }, l.text))))
+  if (!a.log.length) body.replaceChildren(h('div', { class: 'empty-note' }, 'Nothing yet.'))
+  if (atEnd) body.scrollTop = body.scrollHeight
+}
+
+function update() {
+  if (view.name === 'agent') updateAgent()
+  else if (view.name === 'overview') {
+    updateOverview()
+    $('mobileTitle').textContent = 'All agents'
+    $('mobilePill').replaceChildren()
+  } else {
+    $('mobileTitle').textContent = 'Freefall Control'
+    $('mobilePill').replaceChildren()
+  }
+  renderPip()
+}
+
+// ---------------------------------------------------------------- live screens
+
+// One fetch per frame per agent; the blob URL feeds the page, its tile and PiP.
+// The open agent refreshes about once a second, the overview every few seconds.
+const shotBusy = new Set()
+async function refreshScreens() {
+  for (const a of agents.values()) {
+    if (!a.connected || shotBusy.has(a.id)) continue
+    const focus = (view.name === 'agent' && view.id === a.id) || pip?.agent === a
+    const every = focus ? 0.8 : view.name === 'overview' ? 3 : 0
+    if (!every || (document.hidden && !focus) || (document.hidden && !pip)) continue
+    if (nowSec() - (a.shotAt || 0) < every) continue
+    shotBusy.add(a.id)
+    a.shotAt = nowSec()
+    fetch(a.url('/screen.jpg', '&t=' + Date.now()))
+      .then(r => (r.ok ? r.blob() : null))
+      .then(blob => {
+        if (!blob || a.closed) return
+        const old = a.screen
+        a.screen = URL.createObjectURL(blob)
+        if (pip?.agent === a) { if (pip.img) pip.img.src = a.screen; drawPipCanvas() }
+        update()
+        if (old) setTimeout(() => URL.revokeObjectURL(old), 2000)
+      })
+      .catch(() => {})
+      .finally(() => shotBusy.delete(a.id))
+  }
+}
+setInterval(refreshScreens, 250)
+
+// ---------------------------------------------------------------- picture-in-picture
+
+let pip = null // {agent, win, img, cap, chip, talk} for a PiP window, or {agent, canvas, ctx, video} for video PiP
 
 const PIP_CSS = `
-  body { margin: 0; background: #111; color: #eee; font: 13px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  body { margin: 0; background: #0f1115; color: #e8eaef; font: 13px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
   .scr { position: relative; flex: 1; min-height: 0; background: #000; }
   .scr img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .cap { position: absolute; left: 6px; right: 6px; bottom: 6px; max-width: max-content; background: rgba(0,0,0,.7); padding: 4px 8px; border-radius: 6px; }
+  .cap { position: absolute; left: 8px; right: 8px; bottom: 8px; max-width: max-content; background: rgba(12,14,18,.8); padding: 6px 10px; border-radius: 8px; }
+  .cap b { display: block; }
   .cap:empty { display: none; }
-  .bar { display: flex; gap: 6px; padding: 6px; align-items: center; }
-  .chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #24324d; color: #9cbcff; margin-right: auto; }
-  button { padding: 6px 10px; border-radius: 6px; border: 1px solid #333; background: #1d1e20; color: #eee; font: inherit; cursor: pointer; touch-action: none; user-select: none; }
-  button.on { background: #c0392b; border-color: #c0392b; }`
+  .bar { display: flex; gap: 6px; padding: 8px; align-items: center; }
+  .chip { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: #1f2a45; color: #9cbcff; margin-right: auto; }
+  button { padding: 7px 12px; border-radius: 8px; border: 1px solid #2a2f39; background: #1d2128; color: #e8eaef; font: inherit; cursor: pointer; touch-action: none; user-select: none; }
+  button.on { background: #e5322d; border-color: #e5322d; }`
 
-async function openPip() {
-  if (pip) return closePip()
+async function openPip(agent) {
+  if (pip) { const same = pip.agent === agent; closePip(); if (same) return update() }
   if ('documentPictureInPicture' in window) {
-    const win = await documentPictureInPicture.requestWindow({ width: 520, height: 360 })
+    const win = await documentPictureInPicture.requestWindow({ width: 560, height: 380 })
     const doc = win.document
     doc.head.append(Object.assign(doc.createElement('style'), { textContent: PIP_CSS }))
-    const img = doc.createElement('img')
-    const cap = doc.createElement('div')
-    cap.className = 'cap'
-    const chip = doc.createElement('span')
-    chip.className = 'chip'
-    const talk = doc.createElement('button')
-    talk.textContent = 'Hold to talk'
-    const stop = doc.createElement('button')
-    stop.textContent = 'Stop'
-    stop.onclick = stopTask
-    const scr = doc.createElement('div')
-    scr.className = 'scr'
+    const make = (tag, cls, text) => Object.assign(doc.createElement(tag), cls ? { className: cls } : {}, text ? { textContent: text } : {})
+    const img = make('img')
+    const cap = make('div', 'cap')
+    const chip = make('span', 'chip')
+    const talk = make('button', '', 'Hold to talk')
+    const stop = make('button', '', 'Stop')
+    stop.onclick = () => stopTask(agent)
+    talk.addEventListener('pointerdown', ev => { ev.preventDefault(); talkStart(talk) })
+    talk.addEventListener('pointerup', talkEnd)
+    talk.addEventListener('pointerleave', talkEnd)
+    const scr = make('div', 'scr')
     scr.append(img, cap)
-    const bar = doc.createElement('div')
-    bar.className = 'bar'
+    const bar = make('div', 'bar')
     bar.append(chip, ...(Recognition ? [talk] : []), stop)
     doc.body.append(scr, bar)
-    if (Recognition) bindTalk(talk)
-    pip = { win, img, cap, chip, talk }
-    if (screenUrl) img.src = screenUrl
-    win.addEventListener('pagehide', () => { pip = null; render() })
+    pip = { agent, win, img, cap, chip, talk }
+    if (agent.screen) img.src = agent.screen
+    win.addEventListener('pagehide', () => { if (pip?.win === win) { pip = null; update() } })
   } else if (document.pictureInPictureEnabled) {
     // Safari and others: a video made from a canvas with the screen and the caption drawn in.
-    const canvas = el('canvas', { width: 960, height: 540 })
+    const canvas = h('canvas', { width: 960, height: 540 })
     const video = $('pipVideo')
     video.srcObject = canvas.captureStream(4)
-    pip = { canvas, ctx: canvas.getContext('2d'), video }
+    pip = { agent, canvas, ctx: canvas.getContext('2d'), video }
     drawPipCanvas()
     await video.play()
     await video.requestPictureInPicture()
-    video.addEventListener('leavepictureinpicture', () => { pip = null; render() }, { once: true })
+    video.addEventListener('leavepictureinpicture', () => { pip = null; update() }, { once: true })
   } else {
-    return hint('This browser has no picture-in-picture. Use Chrome, Edge or Safari.')
+    return toast('This browser has no picture-in-picture. Use Chrome, Edge or Safari.', true)
   }
-  render()
+  update()
 }
 
 function closePip() {
   if (!pip) return
-  if (pip.win) pip.win.close()
-  else if (document.pictureInPictureElement) document.exitPictureInPicture()
+  const p = pip
   pip = null
+  if (p.win) p.win.close()
+  else if (document.pictureInPictureElement) document.exitPictureInPicture()
 }
 
 function renderPip() {
-  $('pip').textContent = pip ? 'Close picture-in-picture' : 'Picture-in-picture'
-  if (!pip || !agent) return
+  if (!pip) return
+  const a = pip.agent
   if (pip.win) {
-    pip.chip.textContent = agent.recording ? `● REC · ${agent.label}` : agent.label
-    const cap = agent.caption()
-    pip.cap.textContent = cap ? `${cap.task} — ${cap.step}` : ''
+    pip.chip.textContent = `${a.recording ? '● REC · ' : ''}${a.name} · ${a.status().text}`
+    const cap = a.caption()
+    pip.cap.replaceChildren()
+    if (cap) pip.cap.append(Object.assign(pip.win.document.createElement('b'), { textContent: cap.task }), cap.step)
   } else {
     drawPipCanvas()
   }
 }
 
 function drawPipCanvas() {
-  if (!pip || !pip.ctx || !agent) return
-  const { ctx, canvas } = pip
-  const img = $('screen')
+  if (!pip?.ctx) return
+  const { ctx, canvas, agent } = pip
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  if (img.complete && img.naturalWidth) ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-  const lines = []
+  const img = view.id === agent.id ? els.img : null
+  if (img?.complete && img.naturalWidth) ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
   const cap = agent.caption()
-  if (cap) lines.push(cap.task.slice(0, 70), cap.step.slice(0, 80))
-  lines.unshift((agent.recording ? '● REC · ' : '') + agent.label)
+  const lines = [`${agent.recording ? '● REC · ' : ''}${agent.name} · ${agent.status().text}`, ...(cap ? [cap.task.slice(0, 70), cap.step.slice(0, 80)] : [])]
   ctx.font = '22px system-ui, sans-serif'
   const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 24
-  const h = lines.length * 28 + 14
-  ctx.fillStyle = 'rgba(0,0,0,.7)'
-  ctx.fillRect(12, canvas.height - h - 12, w, h)
+  const hgt = lines.length * 28 + 14
+  ctx.fillStyle = 'rgba(0,0,0,.72)'
+  ctx.fillRect(12, canvas.height - hgt - 12, w, hgt)
   ctx.fillStyle = '#fff'
-  lines.forEach((l, i) => ctx.fillText(l, 24, canvas.height - h + 16 + i * 28))
+  lines.forEach((l, i) => ctx.fillText(l, 24, canvas.height - hgt + 16 + i * 28))
 }
 
-$('pip').onclick = () => openPip().catch(e => hint('Picture-in-picture failed: ' + e.message))
-
-// ---------- start ----------
+// ---------------------------------------------------------------- start
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* works without it */ })
 route()

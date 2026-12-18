@@ -146,8 +146,7 @@ const es = new EventSource('events')
 es.onmessage = m => {
   const e = JSON.parse(m.data)
   switch (e.type) {
-    case 'queued': queued.push(e.text); log('queued: ' + e.text, 'sys'); break
-    case 'request': { const i = queued.indexOf(e.text); if (i >= 0) queued.splice(i, 1); break }
+    case 'queue': queued = e.items.map(i => i.text); break
     case 'task': {
       const t = tasks.get(e.id) || { steps: 0, last: '' }
       Object.assign(t, { title: e.title, state: e.state }); tasks.set(e.id, t)
