@@ -15,11 +15,15 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python -I leaves the script's folder off the path
+
+from chat import Chat  # noqa: E402
 PORT = int(os.environ.get("PANEL_PORT", "8080"))
 SCREEN = "/tmp/panel-screen.jpg"
 CAPTION = "/tmp/ff-caption.txt"
@@ -66,19 +70,48 @@ class Session:
         self.history = []
         self.listeners = []
         self.task = ""
+        self.active = None  # the desktop task running: (id, title)
+        self.summary = ""
+        self.on_task_end = None  # (title, state, summary) -> None
         self.pending = []  # requests waiting for the brain: [{"qid", "text"}]
         self.next_qid = 1
         self.busy = False
 
-    def publish(self, event):
+    def publish(self, event, remember=True):
+        """remember=False: live only. The chat sends its history as one snapshot instead."""
         event.setdefault("at", round(time.time(), 3))
         line = json.dumps(event)
         with self.lock:
-            self.history = (self.history + [line])[-HISTORY:]
+            if remember:
+                self.history = (self.history + [line])[-HISTORY:]
             listeners = list(self.listeners)
         for q in listeners:
             q.put(line)
         self.caption(event)
+        self.track(event)
+
+    def track(self, event):
+        kind = event.get("type")
+        if kind == "task" and event.get("state") == "active":
+            self.active, self.summary = (event.get("id"), str(event.get("title", ""))), ""
+        elif kind == "command":
+            done = re.match(r'^done\s+"(.*)"$', str(event.get("line", "")))
+            if done:
+                self.summary = done.group(1).replace('\\"', '"')
+        elif kind == "task" and event.get("state") in ("done", "stopped"):
+            self.active = None
+            if self.on_task_end:
+                self.on_task_end(str(event.get("title", "")), event["state"], self.summary)
+
+    def describe(self):
+        with self.lock:
+            queued = len(self.pending)
+        now = f"working on \"{self.active[1]}\"" if self.active else "idle"
+        return now + (f", {queued} more desktop task(s) queued" if queued else "")
+
+    def stop_active(self):
+        active = self.active
+        return bool(active) and self.send(f"/stop {active[0]}")
 
     def caption(self, event):
         """The recording's caption: the task on the first line, its latest step below."""
@@ -281,6 +314,7 @@ def list_recordings():
 
 session = Session()
 recorder = Recorder()
+chat = None  # made below, once take_screen exists
 screen_lock = threading.Lock()
 screen_taken = 0.0
 
@@ -293,6 +327,10 @@ def take_screen():
             screen_taken = time.monotonic()
         with open(SCREEN, "rb") as f:
             return f.read()
+
+
+chat = Chat(lambda event, remember=False: session.publish(event, remember), session, take_screen)
+session.on_task_end = chat.desktop_ended
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -362,7 +400,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for line in backlog:
                 self.wfile.write(f"data: {line}\n\n".encode())
-            for current in ({"type": "recording", "file": recorder.recording()}, session.queue_event()):
+            snapshot = (
+                {"type": "recording", "file": recorder.recording()},
+                session.queue_event(),
+                {"type": "chat_history", "items": chat.transcript()},
+                {"type": "chat_state", "busy": chat.busy},
+            )
+            for current in snapshot:
                 self.wfile.write(f"data: {json.dumps(current)}\n\n".encode())
             self.wfile.flush()
             while True:
@@ -395,6 +439,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply_json(200, {"ok": True, "queued": session.request(text)})
             return
+        elif path == "/chat":
+            text = " ".join(str(body.get("text", "")).split())
+            if not text:
+                self.reply_json(400, {"error": "empty message"})
+                return
+            chat.say(text)
+            ok = True
+        elif path == "/chat/stop":
+            # "Stop" means everything it is doing: the reply, a command, the desktop task.
+            chat.stop()
+            session.stop_active()
+            ok = True
+        elif path == "/chat/clear":
+            chat.clear()
+            ok = True
         elif path == "/queue/remove":
             ok = isinstance(body.get("qid"), int) and session.remove_queued(body["qid"])
         elif path == "/queue/clear":

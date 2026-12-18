@@ -21,7 +21,8 @@ const EXAMPLES = [
 // ---------------------------------------------------------------- settings
 
 function loadSettings() {
-  try { return { speak: true, notify: false, names: {}, ...JSON.parse(localStorage.getItem(STORE)) } } catch { return { speak: true, notify: false, names: {} } }
+  const base = { speak: true, listen: true, notify: false, names: {}, attach: null }
+  try { return { ...base, ...JSON.parse(localStorage.getItem(STORE)) } } catch { return base }
 }
 let settings = loadSettings()
 function saveSettings() {
@@ -133,6 +134,9 @@ class Agent {
     this.recording = null
     this.recSince = 0
     this.log = []
+    this.chat = [] // {role: user|assistant|notice|tool|error, text, tid, name, input, ok, output}
+    this.draft = null // the reply streaming in: {mid, text, spoken}
+    this.thinking = false
   }
 
   status() {
@@ -268,6 +272,29 @@ class Agent {
         }
         break
       case 'info': if (/^error:/.test(e.text || '')) this.addLog(e.text, 'err'); break
+      case 'chat_history': this.chat = e.items.slice(); this.draft = null; break
+      case 'chat_state': this.thinking = e.busy; if (!e.busy) this.draft = null; break
+      case 'chat_user': this.chat.push({ role: 'user', text: e.text }); break
+      case 'chat_notice': this.chat.push({ role: 'notice', text: e.text }); break
+      case 'chat_error': this.chat.push({ role: 'error', text: e.message }); break
+      case 'chat_tool': this.chat.push({ role: 'tool', tid: e.tid, name: e.name, input: e.input }); break
+      case 'chat_tool_result': this.chat.push({ role: 'tool_result', tid: e.tid, ok: e.ok, output: e.output }); break
+      case 'chat_delta': {
+        if (!this.draft || this.draft.mid !== e.mid) this.draft = { mid: e.mid, text: '', spoken: 0 }
+        this.draft.text += e.text
+        // Speak each finished sentence while the rest is still coming.
+        const rest = this.draft.text.slice(this.draft.spoken)
+        const done = rest.match(/^[\s\S]*[.!?…](?=\s)/)
+        if (done && live && hears(this)) { speak(done[0]); this.draft.spoken += done[0].length }
+        break
+      }
+      case 'chat_reply': {
+        const d = this.draft && this.draft.mid === e.mid ? this.draft : { spoken: 0 }
+        if (live && hears(this)) speak(e.text.slice(d.spoken))
+        this.chat.push({ role: 'assistant', text: e.text })
+        this.draft = null
+        break
+      }
     }
   }
 
@@ -294,7 +321,6 @@ class Agent {
 function finished(agent, task) {
   const what = task.state === 'done' ? 'finished' : 'stopped'
   const body = task.summary || task.title
-  if (task.state === 'done' && task.summary) speakFor(agent, task.summary)
   const looking = !document.hidden && view.name === 'agent' && view.id === agent.id
   if (!looking) toast(`${agent.name} ${what}: ${body}`, task.state !== 'done')
   if (settings.notify && 'Notification' in window && Notification.permission === 'granted' && (document.hidden || !looking)) {
@@ -302,12 +328,29 @@ function finished(agent, task) {
   }
 }
 
+// Replies of the agent on screen, or of the one you last spoke to, are read aloud.
+function hears(agent) { return view.id === agent.id || voice.lastAgent === agent.id }
 function speak(text) {
-  if (!settings.speak || !window.speechSynthesis) return
-  speechSynthesis.cancel()
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text))
+  text = String(text || '').replace(/[*_`#>]/g, '').trim()
+  if (!settings.speak || !window.speechSynthesis || !text) return
+  const u = new SpeechSynthesisUtterance(text)
+  voice.speaking++
+  listenPause()
+  u.onend = u.onerror = () => {
+    voice.speaking = Math.max(0, voice.speaking - 1)
+    if (!voice.speaking) setTimeout(listenStart, 250)
+    voiceUi()
+  }
+  speechSynthesis.speak(u)
+  voiceUi()
 }
-function speakFor(agent, text) { if (view.id === agent.id) speak(text) }
+function speakFor(agent, text) { if (hears(agent)) speak(text) }
+function stopSpeaking() {
+  if (window.speechSynthesis) speechSynthesis.cancel()
+  voice.speaking = 0
+  listenStart()
+  voiceUi()
+}
 
 const isAgent = s => s.template === 'desktop' && Number(s.public_port) === PANEL_PORT
 let listError = ''
@@ -343,13 +386,18 @@ async function newAgent() {
   try {
     const secrets = await api('/v1/secrets')
     const names = (Array.isArray(secrets) ? secrets : secrets.secrets || []).map(s => s.name)
-    if (!names.includes('ANTHROPIC_API_KEY') && !await askForModelKey()) return
+    if (!names.includes('ANTHROPIC_API_KEY')) {
+      if (!await askForModelKey()) return
+      secrets.push({ name: 'ANTHROPIC_API_KEY' })
+    }
+    const attach = await pickSecrets(Array.isArray(secrets) ? secrets : secrets.secrets || [])
+    if (!attach) return
     toast('Starting a new agent… it is ready in about a minute.')
     const sb = await api('/v1/sandboxes', {
       method: 'POST',
       body: JSON.stringify({
         template: 'desktop', name: 'freefall', vcpu: 2, memory_mb: 4096, storage_mb: 10240, timeout: 7200, port: PANEL_PORT,
-        setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: ['ANTHROPIC_API_KEY'],
+        setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
       }),
     })
     if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
@@ -357,6 +405,32 @@ async function newAgent() {
   } catch (e) {
     toast('Could not start an agent: ' + e.message, true)
   }
+}
+
+// Which vault keys the new agent gets, by name; the values never pass through this app.
+function pickSecrets(secrets) {
+  return new Promise(resolve => {
+    const d = $('dlgNew')
+    const looksGit = n => /git|github|^gh_/i.test(n)
+    const boxes = secrets.map(s => {
+      const required = s.name === 'ANTHROPIC_API_KEY'
+      const auto = s.auto_inject || s.autoInject
+      const on = required || auto || (settings.attach ? settings.attach.includes(s.name) : looksGit(s.name))
+      const box = h('input', { type: 'checkbox', checked: on, disabled: required || auto, value: s.name })
+      const note = required ? 'needed: the model key' : auto ? 'every sandbox gets this one' : looksGit(s.name) ? 'lets it use git and GitHub as you' : ''
+      return { box, row: h('label', { class: 'pick' }, box, h('span', {}, h('b', {}, s.name), note ? h('span', { class: 'small muted' }, ' · ' + note) : null)) }
+    })
+    $('newList').replaceChildren(...boxes.map(b => b.row))
+    $('newCancel').onclick = () => { d.close(); resolve(null) }
+    $('newStart').onclick = () => {
+      const picked = boxes.filter(b => b.box.checked && !b.box.disabled || b.box.value === 'ANTHROPIC_API_KEY').map(b => b.box.value)
+      settings.attach = picked
+      saveSettings()
+      d.close()
+      resolve(picked)
+    }
+    d.showModal()
+  })
 }
 
 function askForModelKey() {
@@ -400,6 +474,7 @@ async function request(agent, text) {
   text = text.trim()
   if (!text) return
   if (!agent) return toast('Start an agent first.', true)
+  voice.lastAgent = agent.id
   if (STATUS_RE.test(text)) {
     const s = agent.statusText()
     agent.addLog(s, 'say')
@@ -409,22 +484,24 @@ async function request(agent, text) {
   }
   if (STOP_RE.test(text)) return stopTask(agent)
   try {
-    const r = await agent.post('/request', { text })
+    const r = await agent.post('/chat', { text })
     if (!r.ok) throw new Error()
-    const { queued } = await r.json()
-    if (queued) toast(`Queued on ${agent.name}. It starts when the current task ends.`)
   } catch {
     toast(`${agent.name} is not connected yet. Try again in a moment.`, true)
   }
 }
 
+// Stop means everything it is doing: the reply, a command, the desktop task.
 function stopTask(agent) {
-  if (!agent?.active) return toast('Nothing is running.')
-  agent.post('/stop', { id: agent.active })
-  toast(`Stopping ${agent.name}'s task…`)
+  if (!agent) return
+  stopSpeaking()
+  agent.post('/chat/stop')
+  toast(`Stopping ${agent.name}…`)
 }
 
 function stopAll(agent) {
+  stopSpeaking()
+  agent.post('/chat/stop')
   agent.post('/stop-all')
   toast(`Stopping everything on ${agent.name} and clearing its queue…`)
 }
@@ -490,53 +567,135 @@ function rename(agent) {
 // ---------------------------------------------------------------- voice
 
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-let rec = null
 let composer = null // {input, submit(text)} of the view on screen
+// Speaker mode: the microphone stays on while the app is open and pauses while
+// a reply is read aloud, so the agent never hears itself. Browsers only allow
+// it after one tap on the page.
+const voice = { want: settings.listen && !!Recognition, unlocked: false, rec: null, heard: '', timer: null, speaking: 0, interim: '', lastAgent: null, fails: 0 }
 
-function talkStart(button) {
-  if (rec || !Recognition || !composer) return
-  const target = composer
-  let heard = ''
-  rec = new Recognition()
+function listenStart() {
+  if (!voice.want || !voice.unlocked || voice.rec || voice.speaking || !composer) return voiceUi()
+  const rec = new Recognition()
   rec.lang = navigator.language || 'en-US'
-  rec.interimResults = true
   rec.continuous = true
-  rec.onresult = r => { heard = [...r.results].map(x => x[0].transcript).join(' '); target.input.value = heard }
-  rec.onerror = r => {
-    if (r.error === 'not-allowed') toast('Allow the microphone for this site to use voice.', true)
-    else if (r.error !== 'aborted' && r.error !== 'no-speech') toast('Voice error: ' + r.error, true)
+  rec.interimResults = true
+  rec.onresult = ev => {
+    voice.fails = 0
+    let interim = ''
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i]
+      if (r.isFinal) voice.heard = (voice.heard + ' ' + r[0].transcript).trim()
+      else interim += r[0].transcript
+    }
+    voice.interim = (voice.heard + ' ' + interim).trim()
+    if (composer) composer.input.value = voice.interim
+    clearTimeout(voice.timer)
+    // Send once you pause, so one sentence said in pieces arrives whole.
+    if (voice.heard && !interim.trim()) voice.timer = setTimeout(flushHeard, 900)
+    voiceUi()
+  }
+  rec.onerror = ev => {
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+      voice.want = false
+      toast('Allow the microphone for this site to use voice, then turn it on again.', true)
+    } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') voice.fails++
   }
   rec.onend = () => {
-    rec = null
-    for (const b of document.querySelectorAll('.talk.on')) b.classList.remove('on')
-    if (pip?.talk) pip.talk.classList.remove('on')
-    if (heard) { target.input.value = ''; target.submit(heard) }
+    if (voice.rec === rec) voice.rec = null
+    if (voice.heard) flushHeard()
+    // Chrome ends recognition now and then; start again unless we paused on purpose.
+    if (voice.want && !voice.speaking) setTimeout(listenStart, voice.fails > 3 ? 3000 : 300)
+    voiceUi()
   }
-  if (window.speechSynthesis) speechSynthesis.cancel()
-  rec.start()
-  button.classList.add('on')
+  try { rec.start(); voice.rec = rec } catch { /* already starting */ }
+  voiceUi()
 }
-function talkEnd() { if (rec) rec.stop() }
 
-function talkButton(label) {
-  const b = h('button', { class: 'btn talk', type: 'button', title: 'Hold to talk (or hold Space)', 'aria-label': label }, icon('mic'))
-  if (!Recognition) { b.disabled = true; b.title = 'Voice needs Chrome, Edge or Safari' }
-  b.addEventListener('pointerdown', ev => { ev.preventDefault(); talkStart(b) })
-  b.addEventListener('pointerup', talkEnd)
-  b.addEventListener('pointerleave', talkEnd)
+function listenPause() {
+  const rec = voice.rec
+  voice.rec = null
+  if (rec) rec.abort()
+  voiceUi()
+}
+
+function flushHeard() {
+  clearTimeout(voice.timer)
+  const text = voice.heard.trim()
+  voice.heard = voice.interim = ''
+  if (!text || !composer) return
+  composer.input.value = ''
+  if (/^(stop|stop it|stop that|cancel|be quiet|quiet|shut up)[.!]?$/i.test(text)) {
+    const a = agents.get(view.id) || agents.get(voice.lastAgent)
+    if (a) stopTask(a)
+    else stopSpeaking()
+    return
+  }
+  if (/^(stop listening|mute|mute yourself|go to sleep)[.!]?$/i.test(text)) return setListening(false)
+  composer.submit(text)
+}
+
+function setListening(on) {
+  voice.want = on && !!Recognition
+  settings.listen = voice.want
+  saveSettings()
+  if (voice.want) { voice.unlocked = true; listenStart() } else listenPause()
+  toast(voice.want ? 'Listening. Just talk.' : 'Voice is off.')
+}
+
+function voiceState() {
+  if (!Recognition) return { key: 'none', text: 'No voice in this browser' }
+  if (voice.speaking) return { key: 'speaking', text: 'Speaking · tap to stop' }
+  if (!voice.want) return { key: 'off', text: 'Voice off' }
+  if (!voice.unlocked) return { key: 'wait', text: 'Tap to start voice' }
+  if (voice.interim) return { key: 'hearing', text: 'Hearing you…' }
+  return { key: 'on', text: voice.rec ? 'Listening' : 'Voice on' }
+}
+
+function voiceButton() {
+  const b = h('button', { class: 'btn voice-btn', type: 'button', onclick: () => {
+    const s = voiceState().key
+    if (s === 'speaking') return stopSpeaking()
+    if (s === 'wait') { voice.unlocked = true; return listenStart() }
+    setListening(s === 'off')
+  } })
   return b
 }
+
+function voiceUi() {
+  const s = voiceState()
+  for (const b of document.querySelectorAll('.voice-btn')) {
+    b.className = 'btn voice-btn v-' + s.key
+    b.disabled = s.key === 'none'
+    b.replaceChildren(icon(s.key === 'speaking' ? 'speaker' : 'mic'), h('span', { class: 'vlabel' }, s.text))
+  }
+  $('tapToTalk').hidden = !(voice.want && !voice.unlocked && settings.key)
+  if (pip?.talk) pip.talk.textContent = s.text
+}
+
+// Chrome sometimes never reports the end of an utterance; do not leave the microphone paused.
+setInterval(() => {
+  if (voice.speaking && window.speechSynthesis && !speechSynthesis.speaking && !speechSynthesis.pending) {
+    voice.speaking = 0
+    listenStart()
+  }
+}, 2000)
+
+// The first tap anywhere unlocks the microphone and speech, as browsers require.
+function unlockVoice() {
+  if (voice.unlocked) return
+  voice.unlocked = true
+  if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(''))
+  listenStart()
+}
+document.addEventListener('pointerdown', unlockVoice)
+document.addEventListener('keydown', unlockVoice)
 
 const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
 document.addEventListener('keydown', ev => {
   if (document.querySelector('dialog[open]')) return
   if (ev.key === '/' && !typing() && composer) { ev.preventDefault(); composer.input.focus() }
-  if (ev.code === 'Space' && !ev.repeat && !typing() && composer && Recognition) {
-    ev.preventDefault()
-    talkStart(document.querySelector('.talk') || h('button'))
-  }
+  if (ev.key === 'Escape' && voice.speaking) stopSpeaking()
 })
-document.addEventListener('keyup', ev => { if (ev.code === 'Space' && !typing()) talkEnd() })
 
 // ---------------------------------------------------------------- views
 
@@ -566,6 +725,7 @@ function mount(v) {
   root.replaceChildren(({ setup: setupView, loading: loadingView, empty: emptyView, overview: overviewView, agent: agentView })[v.name]())
   renderNav()
   update()
+  listenStart()
 }
 
 let pending = false
@@ -638,7 +798,7 @@ $('setNotify').onchange = async e => {
 $('signOut').onclick = () => {
   for (const a of agents.values()) a.close()
   agents.clear()
-  settings = { speak: settings.speak, notify: settings.notify, names: settings.names }
+  settings = { speak: settings.speak, listen: settings.listen, notify: settings.notify, names: settings.names, attach: settings.attach }
   saveSettings()
   loadedOnce = false
   $('dlgSettings').close()
@@ -702,7 +862,7 @@ function emptyView() {
 // Overview ---------------------------------------------------------------
 
 function overviewView() {
-  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Give a task to your agents…', 'aria-label': 'Task' })
+  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Talk, or type something for your agents…', 'aria-label': 'Message' })
   const target = h('select', { 'aria-label': 'Which agent', style: 'width:auto; min-width: 180px' })
   const submit = text => {
     if (STATUS_RE.test(text.trim()) && target.value === 'auto') {
@@ -721,12 +881,12 @@ function overviewView() {
   els.tiles = new Map()
   return h('div', { class: 'page' },
     h('div', { class: 'page-head' },
-      h('h1', {}, 'All agents'), els.count = h('span', { class: 'muted' }), h('span', { class: 'spacer' }),
+      h('h1', {}, 'All agents'), els.count = h('span', { class: 'muted' }), h('span', { class: 'spacer' }), voiceButton(),
       h('button', { class: 'btn', type: 'button', onclick: loadAgents }, 'Refresh'),
       h('button', { class: 'btn primary', type: 'button', onclick: newAgent }, icon('plus'), 'New agent')),
     h('div', { class: 'card composer dispatch' },
       h('form', { onsubmit: ev => { ev.preventDefault(); submit(input.value); input.value = '' } },
-        talkButton('Hold to talk'), input, target, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
+        input, target, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
       h('div', { class: 'chips' }, ...EXAMPLES.slice(0, 4).map(([label, text]) => h('button', { class: 'chip', type: 'button', onclick: () => { input.value = text; input.focus() } }, label)))),
     els.grid)
 }
@@ -763,7 +923,8 @@ function updateOverview() {
     if (a.screen && t.img.src !== a.screen) t.img.src = a.screen
     const task = a.activeTask()
     const last = task?.steps.at(-1)
-    t.what.textContent = task ? `${task.title}${last ? ' — ' + last.line : ''}` : a.queue.length ? `${a.queue.length} queued` : a.status().key === 'starting' ? a.status().text + '…' : a.lastDone ? 'Done: ' + a.lastDone : 'Idle. Give it a task below.'
+    const said = [...a.chat].reverse().find(c => c.role === 'assistant')
+    t.what.textContent = a.thinking && !task ? 'Thinking…' : task ? `${task.title}${last ? ' — ' + last.line : ''}` : said ? said.text : a.queue.length ? `${a.queue.length} queued` : a.status().key === 'starting' ? a.status().text + '…' : a.lastDone ? 'Done: ' + a.lastDone : 'Idle. Give it a task below.'
     t.stop.hidden = !a.active
   }
 }
@@ -772,17 +933,20 @@ function updateOverview() {
 
 function agentView() {
   const a = agents.get(view.id)
-  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Tell it what to do, or ask “status”…', 'aria-label': 'Task' })
+  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Talk, or type a message…', 'aria-label': 'Message' })
   composer = { input, submit: text => request(a, text) }
-  els.tab = 'tasks'
+  els.tab = 'chat'
   els.openSteps = new Set()
+  els.openTools = new Set()
+  const item = (ic, label, fn, cls) => h('button', { type: 'button', class: cls || '', onclick: () => { closeMenus(); fn() } }, icon(ic), label)
   const menuList = h('div', { class: 'card menu-list', hidden: true },
-    h('button', { type: 'button', onclick: () => { closeMenus(); showRecordings(a) } }, icon('film'), 'Recordings'),
-    h('button', { type: 'button', onclick: () => { closeMenus(); takeControl(a) } }, icon('hand'), 'Take control of the desktop'),
-    h('button', { type: 'button', onclick: () => { closeMenus(); rename(a) } }, icon('edit'), 'Rename'),
+    item('film', 'Recordings', () => showRecordings(a)),
+    item('hand', 'Take control of the desktop', () => takeControl(a)),
+    item('edit', 'Rename', () => rename(a)),
+    item('chat', 'New conversation', async () => { if (await confirmBox('The agent forgets this conversation. Its desktop and files stay as they are.', 'New conversation')) a.post('/chat/clear') }),
     h('hr'),
-    h('button', { type: 'button', onclick: () => { closeMenus(); stopAll(a) } }, icon('stop'), 'Stop all and clear the queue'),
-    h('button', { type: 'button', class: 'danger', onclick: () => { closeMenus(); deleteAgent(a) } }, icon('trash'), 'Delete agent'))
+    item('stop', 'Stop all and clear the queue', () => stopAll(a)),
+    item('trash', 'Delete agent', () => deleteAgent(a), 'danger'))
   els.name = h('h1', {})
   els.pill = h('span')
   els.meta = h('span', { class: 'small muted' })
@@ -792,29 +956,28 @@ function agentView() {
   els.overlay = h('div', { class: 'overlay' })
   els.badge = h('span', { class: 'badge-rec' }, '● REC')
   els.caption = h('div', { class: 'caption', 'aria-live': 'polite' })
-  els.stop = h('button', { class: 'btn', type: 'button', onclick: () => stopTask(a) }, icon('stop'), 'Stop')
+  els.stop = h('button', { class: 'btn', type: 'button', title: 'Stop what it is doing', onclick: () => stopTask(a) }, icon('stop'), 'Stop')
   els.body = h('div', { class: 'panel-body' })
   const tabBtn = (id, label) => h('button', { type: 'button', 'data-tab': id, onclick: () => { els.tab = id; els.bodySig = ''; update() } }, label)
-  els.tabs = h('div', { class: 'tabs', role: 'tablist' }, tabBtn('tasks', 'Tasks'), tabBtn('activity', 'Activity'))
+  els.tabs = h('div', { class: 'tabs', role: 'tablist' }, tabBtn('chat', 'Chat'), tabBtn('tasks', 'Desktop'), tabBtn('activity', 'Activity'))
   return h('div', { class: 'page' },
     h('div', { class: 'page-head' },
       els.name, els.pill, els.meta, h('span', { class: 'spacer' }),
-      els.rec, els.pip,
+      voiceButton(), els.rec, els.pip,
       h('div', { class: 'menu' },
         h('button', { class: 'btn icon', type: 'button', 'aria-label': 'More', onclick: ev => { ev.stopPropagation(); const open = menuList.hidden; closeMenus(); menuList.hidden = !open } }, icon('more')),
         menuList)),
     h('div', { class: 'agent-grid' },
-      h('div', {},
-        h('div', { class: 'screen' }, els.img, els.badge, els.caption, els.overlay),
-        h('div', { class: 'card composer' },
+      h('div', { class: 'screen' }, els.img, els.badge, els.caption, els.overlay),
+      h('div', { class: 'card side-card' }, els.tabs, els.body,
+        h('div', { class: 'composer' },
           h('form', { onsubmit: ev => { ev.preventDefault(); request(a, input.value); input.value = '' } },
-            talkButton('Hold to talk'), input, els.stop, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
+            input, els.stop, h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Send' }, icon('send'))),
           h('div', { class: 'chips' }, ...EXAMPLES.map(([label, text]) => h('button', { class: 'chip', type: 'button', onclick: () => {
             if (text === 'status') return request(a, 'status')
             input.value = text
             input.focus()
-          } }, label))))),
-      h('div', { class: 'card' }, els.tabs, els.body)))
+          } }, label)))))))
 }
 
 function updateAgent() {
@@ -822,15 +985,15 @@ function updateAgent() {
   if (!a) return
   const s = a.status()
   els.name.textContent = a.name
-  els.pill.replaceChildren(pillFor(a))
+  els.pill.replaceChildren(a.thinking && !a.active ? h('span', { class: 'pill s-thinking' }, h('span', { class: 'dot' }), 'Thinking') : pillFor(a))
   const t = a.activeTask()
-  els.meta.textContent = [t ? `${dur(nowSec() - t.start)} on this task` : '', a.queue.length ? `${a.queue.length} queued` : '', left(a.info.expires_at)].filter(Boolean).join(' · ')
+  els.meta.textContent = [t ? `desktop: ${dur(nowSec() - t.start)} on a task` : '', a.queue.length ? `${a.queue.length} queued` : '', left(a.info.expires_at)].filter(Boolean).join(' · ')
   els.rec.className = 'btn' + (a.recording ? ' rec-on' : '')
   els.rec.replaceChildren(icon('rec'), a.recording ? `Stop ${dur(nowSec() - a.recSince)}` : 'Record')
   els.rec.disabled = !a.connected
   els.pip.replaceChildren(icon('pip'), pip?.agent === a ? 'Close PiP' : 'PiP')
   els.badge.hidden = !a.recording
-  els.stop.hidden = !a.active
+  els.stop.hidden = !a.active && !a.thinking
   if (a.screen && els.img.src !== a.screen) els.img.src = a.screen
   const cap = a.caption()
   els.caption.replaceChildren(...(cap ? [h('b', {}, cap.task), cap.step] : []))
@@ -840,8 +1003,53 @@ function updateAgent() {
   $('mobileTitle').textContent = a.name
   $('mobilePill').replaceChildren(pillFor(a))
   for (const b of els.tabs.children) b.classList.toggle('on', b.dataset.tab === els.tab)
-  if (els.tab === 'tasks') renderTasks(a)
+  if (els.tab === 'chat') renderChat(a)
+  else if (els.tab === 'tasks') renderTasks(a)
   else renderActivity(a)
+}
+
+function toolLabel(item) {
+  const i = item.input || {}
+  if (item.name === 'shell') return ['term', 'Ran ' + String(i.command || '').split('\n')[0].slice(0, 90)]
+  if (item.name === 'computer_task') return ['screen', 'Desktop: ' + String(i.task || '')]
+  if (item.name === 'look_at_screen') return ['eye', 'Looked at the screen']
+  if (item.name === 'stop_computer_task') return ['stop', 'Stopped the desktop task']
+  return ['gear', item.name]
+}
+
+function renderChat(a) {
+  const body = els.body
+  const sig = JSON.stringify(['chat', a.chat.length, a.draft?.text.length, a.thinking, a.connected, [...els.openTools]])
+  if (sig === els.bodySig) return
+  els.bodySig = sig
+  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 40
+  const results = new Map(a.chat.filter(c => c.role === 'tool_result').map(c => [c.tid, c]))
+  const out = []
+  for (const c of a.chat) {
+    if (c.role === 'user') out.push(h('div', { class: 'msg me' }, c.text))
+    else if (c.role === 'assistant') out.push(h('div', { class: 'msg bot' }, c.text))
+    else if (c.role === 'notice') out.push(h('div', { class: 'note' }, c.text))
+    else if (c.role === 'error') out.push(h('div', { class: 'note err' }, c.text))
+    else if (c.role === 'tool') {
+      const r = results.get(c.tid)
+      const [ic, label] = toolLabel(c)
+      const state = !r ? 'run' : r.ok ? 'ok' : 'bad'
+      const full = c.name === 'shell' ? String(c.input?.command || '') : ''
+      out.push(h('details', { class: 'tool t-' + state, open: els.openTools.has(c.tid), ontoggle: ev => { if (ev.target.open) els.openTools.add(c.tid); else els.openTools.delete(c.tid); els.bodySig = '' } },
+        h('summary', {}, icon(ic), h('span', { class: 'tl' }, label), h('span', { class: 'ts' }, state === 'run' ? 'running…' : state === 'ok' ? 'done' : 'failed')),
+        full.includes('\n') || full.length > 90 ? h('pre', {}, full) : null,
+        r && r.output && r.output !== 'screenshot' ? h('pre', {}, r.output) : null))
+    }
+  }
+  if (a.draft?.text) out.push(h('div', { class: 'msg bot live' }, a.draft.text))
+  else if (a.thinking) out.push(h('div', { class: 'msg bot typing', 'aria-label': 'Thinking' }, h('span'), h('span'), h('span')))
+  if (!out.length) {
+    out.push(h('div', { class: 'empty-note' },
+      h('b', {}, a.connected ? 'Talk to me.' : 'Starting…'),
+      h('div', {}, a.connected ? 'Ask a question, give me a job on the desktop, or work on your GitHub repositories. Just speak, or type below.' : 'Your agent is getting ready.')))
+  }
+  body.replaceChildren(...out)
+  if (atEnd || a.draft) body.scrollTop = body.scrollHeight
 }
 
 function renderTasks(a) {
@@ -958,12 +1166,16 @@ async function openPip(agent) {
     const img = make('img')
     const cap = make('div', 'cap')
     const chip = make('span', 'chip')
-    const talk = make('button', '', 'Hold to talk')
+    const talk = make('button', '', voiceState().text)
     const stop = make('button', '', 'Stop')
     stop.onclick = () => stopTask(agent)
-    talk.addEventListener('pointerdown', ev => { ev.preventDefault(); talkStart(talk) })
-    talk.addEventListener('pointerup', talkEnd)
-    talk.addEventListener('pointerleave', talkEnd)
+    talk.onclick = () => {
+      const k = voiceState().key
+      if (k === 'speaking') stopSpeaking()
+      else if (k === 'wait') { voice.unlocked = true; listenStart() }
+      else setListening(k === 'off')
+      voiceUi()
+    }
     const scr = make('div', 'scr')
     scr.append(img, cap)
     const bar = make('div', 'bar')
@@ -986,6 +1198,7 @@ async function openPip(agent) {
     return toast('This browser has no picture-in-picture. Use Chrome, Edge or Safari.', true)
   }
   update()
+  voiceUi()
 }
 
 function closePip() {
