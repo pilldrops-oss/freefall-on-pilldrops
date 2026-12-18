@@ -869,7 +869,7 @@ function voiceState() {
 function voiceToggle() {
   const s = voiceState().key
   if (s === 'speaking') return stopSpeaking()
-  if (s === 'wait') { voice.unlocked = true; return listenStart() }
+  if (s === 'wait') return unlockVoice()
   setListening(s === 'off')
 }
 
@@ -925,8 +925,10 @@ setInterval(() => {
 }, 2000)
 
 // The first tap anywhere unlocks the microphone and speech, as browsers require.
-function unlockVoice() {
+function unlockVoice(ev) {
   if (voice.unlocked) return
+  // A voice button unlocks on its own click; unlocking here first would make that click turn voice off.
+  if (ev?.target?.closest?.('.voice-btn')) return
   voice.unlocked = true
   if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(''))
   listenStart()
