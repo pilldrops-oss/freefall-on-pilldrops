@@ -1,14 +1,28 @@
 {
-  "name": "Freefall Control",
+  "id": "./",
+  "name": "Freefall",
   "short_name": "Freefall",
-  "description": "Run and control Freefall computer-use agents on PillDrops: voice, tasks, status, recording and picture-in-picture.",
+  "description": "Talk to your Freefall agents on PillDrops: they work on your GitHub repositories and their own cloud desktop while you watch.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#111213",
-  "theme_color": "#111213",
+  "background_color": "#0d0f13",
+  "theme_color": "#4f46e5",
+  "categories": [
+    "productivity",
+    "developer"
+  ],
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
   ]
 }

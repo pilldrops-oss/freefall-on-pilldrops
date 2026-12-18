@@ -13,13 +13,14 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 ## Freefall Control app
 
-**https://pilldrops-oss.github.io/freefall-on-pilldrops/** is an installable app (phone or laptop: "Install app" / "Add to Home Screen") for all your agents:
+**https://pilldrops-oss.github.io/freefall-on-pilldrops/** is an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
 
+- **Voice mode**: a large orb that listens (green), works (purple) and speaks (blue), grows with your voice, and shows what you said, the reply and the step it is on. Switch to **Chat** to see every message and step, folded into one line per run of steps.
 - **Talk to it like an assistant**: speaker mode is on by default. The microphone stays open (with echo cancellation), the agent transcribes you with Whisper and answers in a natural Kokoro voice, both running inside the agent with no extra key. Talk over it to interrupt. Replies are short: what it is doing, the result, or what it needs. Say "stop" to stop it, "stop listening" to turn voice off. Until the voice is ready (about a minute after a new agent starts), the browser's voice stands in.
 - **It decides how to do each job**: a Claude assistant in each agent runs commands in its sandbox (files, code, tests, installs, git, the GitHub CLI), hands graphical work to Freefall on the desktop, and looks at the screen when you ask about it.
 - **GitHub and other keys**: **New agent** asks which keys from your PillDrops vault to attach (GitHub tokens are ticked by default). With a GitHub token it can clone your repositories, change code, push and open pull requests, without asking first, and it tells you what it did.
 - **Many agents at once**: **All agents** shows every agent's live screen, status and current step side by side. Give a task to one agent, or to "any free agent" and the idlest one takes it.
-- **Talk, type, queue**: hold the microphone (or Space) and speak, or type. Tasks given while an agent works wait in its queue; remove one with ×, or clear the queue.
+- **Talk, type, queue**: just talk, or type. Desktop jobs given while one runs wait in its queue; remove one with ×, or clear the queue.
 - **Status at a glance**: each task shows as a card (running, queued, done, stopped) with its time, its steps and Freefall's summary. Ask "status" for an instant spoken answer.
 - **Record**: the desktop is recorded as video with the current task and step captioned in. Download recordings from the agent menu before you delete the agent.
 - **Picture-in-picture**: a small always-on-top window with the live desktop, the current action, and Talk and Stop buttons (Chrome and Edge; Safari shows a captioned video).
