@@ -11,6 +11,17 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 3. Click **Create sandbox**. The first start installs Freefall in about a minute.
 4. Open the **Preview** tab: the control panel shows the desktop live next to the controls.
 
+## Freefall Control app
+
+**https://pilldrops-oss.github.io/freefall-on-pilldrops/** is an installable app (phone or laptop: "Install app" / "Add to Home Screen") for all your agents:
+
+- **Agents**: see every Freefall agent on your account, start a new one in one tap, delete one when you are done.
+- **Talk, type, queue, status, stop**: everything the control panel below does.
+- **Record**: the agent's desktop is recorded as video with the current task and step captioned in. Download recordings from **Recordings** before you delete the agent.
+- **Picture-in-picture**: a small always-on-top window with the live desktop, the current action, and Talk and Stop buttons, so you can keep watching while you work in other apps (Chrome and Edge; Safari shows a captioned video).
+
+It asks once for a PillDrops API key, which stays in that browser and is only sent to the PillDrops API. A new agent needs `ANTHROPIC_API_KEY` in your PillDrops vault; the app offers to save it there, sealed.
+
 ## The control panel
 
 - **Talk or type.** Hold **Hold to talk** (or Space) and speak, or type in the box. Your browser turns speech into text, so voice needs Chrome or Edge.

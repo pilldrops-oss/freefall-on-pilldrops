@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Freefall Control</title>
+<meta name="description" content="Run and control Freefall computer-use agents on PillDrops: voice, tasks, status, recording and picture-in-picture.">
+<meta name="theme-color" content="#111213">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1a1a1a; --muted: #6b6b6b; --line: #e3e3df;
+    --accent: #2f6fde; --ok: #1f8a4c; --warn: #b7791f; --bad: #c0392b; --chip: #eef2fb; --rec: #d93025;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111213; --panel: #1b1c1e; --text: #ececec; --muted: #9a9a9a; --line: #2c2d30;
+      --accent: #6a9cff; --ok: #4cc27d; --warn: #e3a64b; --bad: #ff6b5b; --chip: #24324d; --rec: #ff5b4f; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  [hidden] { display: none !important; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  header h1 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button, .btn { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button.rec-on { background: var(--rec); border-color: var(--rec); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=text], input[type=password], input[type=url] { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .stack > * + * { margin-top: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .chip { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--chip); color: var(--accent); white-space: nowrap; }
+  .chip.idle { color: var(--muted); }
+  .chip.off { color: var(--bad); }
+  .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+  .agent-card h3 { margin: 0 0 4px; font-size: 14px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+  .error { color: var(--bad); }
+  /* Agent view */
+  .agent { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: minmax(0, 1fr); gap: 14px; padding: 14px; height: calc(100vh - 57px); }
+  @media (max-width: 860px) { .agent { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; } }
+  .screen { position: relative; background: #000; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 200px; aspect-ratio: 16 / 9; max-height: 100%; }
+  @media (max-width: 860px) { .screen { aspect-ratio: 16 / 9; } }
+  .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .caption { position: absolute; left: 10px; bottom: 10px; right: 10px; max-width: max-content; background: rgba(0,0,0,.68); color: #fff; padding: 6px 10px; border-radius: 6px; font-size: 13px; line-height: 1.35; }
+  .caption b { font-weight: 600; }
+  .caption:empty { display: none; }
+  .badge-rec { position: absolute; top: 10px; left: 10px; background: var(--rec); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .boot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #ddd; text-align: center; padding: 20px; }
+  aside { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  form.ask { display: flex; gap: 8px; }
+  button.talk { width: 100%; padding: 12px; font-weight: 600; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; }
+  button.talk.on { background: var(--bad); border-color: var(--bad); color: #fff; }
+  .now { color: var(--muted); min-height: 2.9em; }
+  .now b { color: var(--text); font-weight: 600; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .tasks li { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .tasks li:first-child { border-top: 0; }
+  .state { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; min-width: 58px; color: var(--muted); padding-top: 2px; }
+  .state.active { color: var(--accent); } .state.done { color: var(--ok); } .state.stopped { color: var(--bad); } .state.queued { color: var(--warn); }
+  .log { flex: 1; min-height: 140px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; }
+  .log li { padding: 1px 0; word-break: break-word; }
+  .log .say { color: var(--accent); } .log .err { color: var(--bad); } .log .me { color: var(--text); font-weight: 600; } .log .sys { color: var(--muted); }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); width: min(460px, calc(100vw - 32px)); padding: 18px; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h2 { margin: 0 0 8px; font-size: 16px; }
+  .rec-list li { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); align-items: center; }
+  .rec-list li:first-child { border-top: 0; }
+  video.pip-source { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" type="button" aria-label="Back to agents" hidden>←</button>
+  <h1><span id="title">Freefall Control</span> <span id="label" class="chip idle" hidden></span></h1>
+  <button id="settingsBtn" type="button" aria-label="Settings">Settings</button>
+</header>
+
+<!-- Sign in -->
+<section id="setup" class="wrap" hidden>
+  <div class="card stack">
+    <h2 style="margin:0">Connect your PillDrops account</h2>
+    <p class="muted" style="margin:0">Paste a PillDrops API key (Dashboard → API keys). It is kept in this browser only and sent only to the PillDrops API.</p>
+    <label class="small muted" for="keyInput">API key</label>
+    <input id="keyInput" type="password" autocomplete="off" placeholder="pd_…">
+    <details class="small"><summary class="muted">Self-hosted PillDrops</summary>
+      <label class="small muted" for="apiInput">API URL</label>
+      <input id="apiInput" type="url" placeholder="https://pilldrops.com">
+    </details>
+    <div class="row"><button id="saveKey" class="primary" type="button">Connect</button> <span id="setupError" class="error small"></span></div>
+  </div>
+</section>
+
+<!-- Agents -->
+<section id="list" class="wrap" hidden>
+  <div class="row" style="justify-content: space-between">
+    <div><strong>Your agents</strong> <span class="muted small">Freefall desktops on PillDrops</span></div>
+    <div class="row"><button id="refresh" type="button">Refresh</button><button id="newAgent" class="primary" type="button">New agent</button></div>
+  </div>
+  <p id="listStatus" class="muted small"></p>
+  <div id="agents" class="agents"></div>
+</section>
+
+<!-- One agent -->
+<section id="agentView" class="agent" hidden>
+  <div class="screen">
+    <img id="screen" alt="Live view of the agent's desktop">
+    <div id="boot" class="boot">Connecting…</div>
+    <span id="recBadge" class="badge-rec" hidden>● REC</span>
+    <div id="caption" class="caption"></div>
+  </div>
+  <aside>
+    <div class="card stack">
+      <div id="now" class="now">Connecting…</div>
+      <form id="ask" class="ask">
+        <input id="text" type="text" autocomplete="off" placeholder="Tell it what to do, or ask “status”" aria-label="Request">
+        <button class="primary" type="submit">Send</button>
+      </form>
+      <button id="talk" class="talk" type="button">Hold to talk</button>
+      <div class="row">
+        <button id="statusBtn" type="button">Status</button>
+        <button id="stop" type="button">Stop task</button>
+        <button id="stopAll" type="button">Stop all</button>
+      </div>
+      <div class="row">
+        <button id="rec" type="button">● Record</button>
+        <button id="recordings" type="button">Recordings</button>
+        <button id="pip" type="button">Picture-in-picture</button>
+      </div>
+      <label class="row small muted"><input id="speak" type="checkbox" checked> Speak replies</label>
+      <div id="hint" class="small muted"></div>
+    </div>
+    <div class="card"><ul id="tasks" class="tasks"></ul></div>
+    <div class="card log"><ul id="log"></ul></div>
+  </aside>
+</section>
+
+<dialog id="keyDialog">
+  <h2>Model key for new agents</h2>
+  <p class="muted small">Freefall needs an Anthropic API key. It is saved sealed in your PillDrops vault as <code>ANTHROPIC_API_KEY</code>: new agents get it by name, and it cannot be read back.</p>
+  <input id="anthropicKey" type="password" autocomplete="off" placeholder="sk-ant-…">
+  <p id="keyError" class="error small"></p>
+  <div class="row" style="justify-content: flex-end"><button id="keyCancel" type="button">Cancel</button><button id="keySave" class="primary" type="button">Save and create</button></div>
+</dialog>
+
+<dialog id="recDialog">
+  <h2>Recordings</h2>
+  <p class="muted small">Recordings live on this agent's desktop and are deleted with it. Download the ones you want to keep.</p>
+  <ul id="recList" class="rec-list"></ul>
+  <div class="row" style="justify-content: flex-end; margin-top: 12px"><button id="recClose" type="button">Close</button></div>
+</dialog>
+
+<dialog id="settingsDialog">
+  <h2>Settings</h2>
+  <p class="muted small" id="settingsWho"></p>
+  <div class="row" style="justify-content: flex-end"><button id="signOut" class="danger" type="button">Forget API key</button><button id="settingsClose" type="button">Close</button></div>
+</dialog>
+
+<video id="pipVideo" class="pip-source" muted playsinline></video>
+<script src="app.js"></script>
+</body>
+</html>

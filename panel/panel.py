@@ -1,13 +1,18 @@
 """Freefall control panel: one interactive Freefall session, driven from a browser.
 
 Serves the page, streams the client's events (Server-Sent Events), forwards
-requests and stops to the client's stdin, and serves screenshots of the desktop.
+requests and stops to the client's stdin, serves screenshots of the desktop and
+records it to video with the current action as a caption. The Freefall Control
+app calls the same endpoints from its own origin, so every response allows any
+origin: the sandbox's access token in the URL is what guards them.
 Standard library only; it runs on the Python bundled with Freefall.
 """
 
 import json
 import os
 import queue
+import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -17,8 +22,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PANEL_PORT", "8080"))
 SCREEN = "/tmp/panel-screen.jpg"
+CAPTION = "/tmp/ff-caption.txt"
+RECORDINGS = os.path.expanduser("~/recordings")
+RECORDING_NAME = re.compile(r"^freefall-\d{8}-\d{6}\.mp4$")
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+SCREEN_SIZE = os.environ.get("SCREEN_SIZE", "1920x1080")
 HISTORY = 400
 BRAIN = ("127.0.0.1", 8765)
+DISPLAY_ENV = {"DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus-session"}
 
 
 def client_command():
@@ -38,6 +49,14 @@ def wait_for_brain():
             time.sleep(1)
 
 
+def write_caption(text):
+    """Atomic, so the recorder never reads half a caption."""
+    tmp = CAPTION + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, CAPTION)
+
+
 class Session:
     """Keeps one freefall-linux --interactive running and fans its events out."""
 
@@ -46,6 +65,7 @@ class Session:
         self.proc = None
         self.history = []
         self.listeners = []
+        self.task = ""
 
     def publish(self, event):
         line = json.dumps(event)
@@ -54,9 +74,24 @@ class Session:
             listeners = list(self.listeners)
         for q in listeners:
             q.put(line)
+        self.caption(event)
+
+    def caption(self, event):
+        """The recording's caption: the task on the first line, its latest step below."""
+        kind = event.get("type")
+        if kind == "task" and event.get("state") == "active":
+            self.task = str(event.get("title", ""))[:90]
+            write_caption(f"Task: {self.task}\n")
+        elif kind == "command" and not str(event.get("line", "")).startswith("wait "):
+            line = str(event.get("line", ""))
+            done = re.match(r'^done\s+"(.*)"$', line)
+            step = f"Done: {done.group(1)}" if done else line
+            write_caption(f"Task: {self.task}\n{step[:110]}")
+        elif kind == "task" and event.get("state") == "stopped":
+            write_caption(f"Stopped: {self.task}\n")
 
     def run_forever(self):
-        env = dict(os.environ, DISPLAY=":0", DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/dbus-session")
+        env = dict(os.environ, **DISPLAY_ENV)
         while True:
             wait_for_brain()
             proc = subprocess.Popen(
@@ -117,7 +152,69 @@ class Session:
             self.listeners.remove(q)
 
 
+class Recorder:
+    """One ffmpeg recording of the whole desktop at a time, captioned live."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.name = None
+
+    def start(self):
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return self.name
+            if not shutil.which("ffmpeg"):
+                raise RuntimeError("the recorder is still installing; try again in a minute")
+            os.makedirs(RECORDINGS, exist_ok=True)
+            if not os.path.exists(CAPTION):
+                write_caption("Freefall\n")
+            name = time.strftime("freefall-%Y%m%d-%H%M%S.mp4")
+            vf = []
+            if os.path.exists(FONT):
+                vf = ["-vf", (
+                    f"drawtext=fontfile={FONT}:textfile={CAPTION}:reload=1:expansion=none"
+                    ":fontsize=26:fontcolor=white:line_spacing=6:box=1:boxcolor=black@0.65:boxborderw=14"
+                    ":x=24:y=h-th-24"
+                )]
+            self.proc = subprocess.Popen(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-framerate", "10",
+                 "-video_size", SCREEN_SIZE, "-i", ":0.0", *vf, "-c:v", "libx264", "-preset", "ultrafast",
+                 "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                 os.path.join(RECORDINGS, name)],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=dict(os.environ, **DISPLAY_ENV),
+            )
+            self.name = name
+            return name
+
+    def stop(self):
+        with self.lock:
+            proc, name, self.proc = self.proc, self.name, None
+        if proc is None or proc.poll() is not None:
+            return None
+        try:
+            proc.stdin.write(b"q")  # ffmpeg finishes the file properly on q
+            proc.stdin.flush()
+            proc.wait(timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.terminate()
+        return name
+
+    def recording(self):
+        with self.lock:
+            return self.name if self.proc is not None and self.proc.poll() is None else None
+
+
+def list_recordings():
+    if not os.path.isdir(RECORDINGS):
+        return []
+    names = sorted((n for n in os.listdir(RECORDINGS) if RECORDING_NAME.match(n)), reverse=True)
+    return [{"name": n, "bytes": os.path.getsize(os.path.join(RECORDINGS, n))} for n in names]
+
+
 session = Session()
+recorder = Recorder()
 screen_lock = threading.Lock()
 screen_taken = 0.0
 
@@ -126,7 +223,7 @@ def take_screen():
     global screen_taken
     with screen_lock:
         if time.monotonic() - screen_taken > 0.5:
-            subprocess.run(["scrot", "-o", "-q", "55", SCREEN], env=dict(os.environ, DISPLAY=":0"), check=False)
+            subprocess.run(["scrot", "-o", "-q", "55", SCREEN], env=dict(os.environ, **DISPLAY_ENV), check=False)
             screen_taken = time.monotonic()
         with open(SCREEN, "rb") as f:
             return f.read()
@@ -136,6 +233,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def end_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
     def reply(self, code, body=b"", ctype="application/json"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -143,6 +244,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+    def reply_json(self, code, value):
+        self.reply(code, json.dumps(value).encode())
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Freefall-Panel")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -153,11 +264,28 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.reply(200, take_screen(), "image/jpeg")
             except OSError:
-                self.reply(503, b'{"error":"no screenshot yet"}')
+                self.reply_json(503, {"error": "no screenshot yet"})
         elif path == "/events":
             self.events()
+        elif path == "/recordings":
+            self.reply_json(200, {"recording": recorder.recording(), "files": list_recordings()})
+        elif path.startswith("/recordings/"):
+            self.send_recording(path.removeprefix("/recordings/"))
         else:
-            self.reply(404, b'{"error":"not found"}')
+            self.reply_json(404, {"error": "not found"})
+
+    def send_recording(self, name):
+        path = os.path.join(RECORDINGS, name)
+        if not RECORDING_NAME.match(name) or not os.path.isfile(path):
+            self.reply_json(404, {"error": "no such recording"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(os.path.getsize(path)))
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile)
 
     def events(self):
         self.send_response(200)
@@ -168,6 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for line in backlog:
                 self.wfile.write(f"data: {line}\n\n".encode())
+            self.wfile.write(f"data: {json.dumps({'type': 'recording', 'file': recorder.recording()})}\n\n".encode())
             self.wfile.flush()
             while True:
                 try:
@@ -182,21 +311,20 @@ class Handler(BaseHTTPRequestHandler):
             session.unsubscribe(q)
 
     def do_POST(self):
-        # A custom header keeps other sites' forms from posting here: browsers
-        # only send it from this page's own scripts.
+        # A custom header keeps other sites' plain forms from posting here.
         if self.headers.get("X-Freefall-Panel") != "1":
-            self.reply(403, b'{"error":"missing X-Freefall-Panel header"}')
+            self.reply_json(403, {"error": "missing X-Freefall-Panel header"})
             return
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
-            self.reply(400, b'{"error":"body must be JSON"}')
+            self.reply_json(400, {"error": "body must be JSON"})
             return
         path = self.path.split("?")[0]
         if path == "/request":
             text = " ".join(str(body.get("text", "")).split())
             if not text:
-                self.reply(400, b'{"error":"empty request"}')
+                self.reply_json(400, {"error": "empty request"})
                 return
             ok = session.send(text)
         elif path == "/stop":
@@ -204,10 +332,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/stop-all":
             session.stop_all()
             ok = True
-        else:
-            self.reply(404, b'{"error":"not found"}')
+        elif path == "/record/start":
+            try:
+                name = recorder.start()
+            except RuntimeError as exc:
+                self.reply_json(503, {"error": str(exc)})
+                return
+            session.publish({"type": "recording", "file": name})
+            self.reply_json(200, {"ok": True, "file": name})
             return
-        self.reply(200 if ok else 503, json.dumps({"ok": ok}).encode())
+        elif path == "/record/stop":
+            name = recorder.stop()
+            session.publish({"type": "recording", "file": None, "saved": name})
+            self.reply_json(200, {"ok": True, "saved": name})
+            return
+        else:
+            self.reply_json(404, {"error": "not found"})
+            return
+        self.reply_json(200 if ok else 503, {"ok": ok})
 
 
 if __name__ == "__main__":
