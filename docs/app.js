@@ -171,7 +171,7 @@ class Agent {
     if (this.closed) return
     this.reset()
     const es = this.es = new EventSource(this.url('/events'))
-    es.onopen = () => { this.connected = true; this.everConnected = true; this.since = nowSec() - 3; changed(this) }
+    es.onopen = () => { this.connected = true; this.everConnected = true; this.since = nowSec() - 3; checkVoice(this); changed(this) }
     es.onmessage = m => { this.onEvent(JSON.parse(m.data)); changed(this) }
     // A sandbox that is still starting answers with an error page, which ends an
     // EventSource for good: try again until the panel is up.
@@ -871,14 +871,14 @@ function levelLoop() {
 requestAnimationFrame(levelLoop)
 
 // Which agents have their own speech service up; it starts a minute or so after the agent.
-setInterval(async () => {
-  const a = voiceAgent()
-  if (!a?.base || document.hidden) return
+async function checkVoice(a) {
+  if (!a?.base) return
   try {
     const j = await (await fetch(a.url('/voice/status'))).json()
     if (!!j.ready !== !!a.voiceReady) { a.voiceReady = !!j.ready; listenStart() }
   } catch { /* not up yet */ }
-}, 5000)
+}
+setInterval(() => { if (!document.hidden) checkVoice(voiceAgent()) }, 5000)
 
 // Chrome sometimes never reports the end of a browser utterance; do not stay paused.
 setInterval(() => {
@@ -1024,7 +1024,7 @@ $('settingsBtn').onclick = () => {
   $('setVoice').value = settings.voiceName || 'af_heart'
   $('dlgSettings').showModal()
 }
-$('setVoice').onchange = e => { settings.voiceName = e.target.value; saveSettings(); speak('This is how I sound.') }
+$('setVoice').onchange = e => { settings.voiceName = e.target.value; saveSettings(); sampleVoice(e.target.value) }
 $('setSpeak').onchange = e => { settings.speak = e.target.checked; saveSettings() }
 $('setNotify').onchange = async e => {
   if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
@@ -2049,7 +2049,7 @@ function obVoice() {
     settings.voiceName = id
     saveSettings()
     for (const b of chips.children) b.classList.toggle('on', b === ev.currentTarget)
-    sampleVoice(label)
+    sampleVoice(id)
   } }, icon('speaker'), label)))
   els.obAgentLine = h('div', { class: 'ob-agent-line' })
   const leave = next => { stopMicTest(); goStep(next) }
@@ -2062,17 +2062,12 @@ function obVoice() {
       h('button', { class: 'btn ink', type: 'button', onclick: () => { settings.listen = true; voice.want = true; saveSettings(); leave('start') } }, 'Continue')))
 }
 
-// A voice sample: the agent's natural voice once it is ready, the browser's before.
-function sampleVoice(label) {
-  const a = onboarding.agent
-  const line = `Hi, I'm ${label}. Tell me what to do.`
-  if (a?.voiceReady) {
-    fetch(a.url('/voice/tts'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' }, body: JSON.stringify({ text: line, voice: settings.voiceName }) })
-      .then(r => r.blob()).then(b => new Audio(URL.createObjectURL(b)).play()).catch(() => {})
-  } else if (window.speechSynthesis) {
-    speechSynthesis.cancel()
-    speechSynthesis.speak(new SpeechSynthesisUtterance(line))
-  }
+// A voice sample, recorded from the agents' own voice (Kokoro), so it plays before any agent is up.
+let samplePlaying = null
+function sampleVoice(id) {
+  samplePlaying?.pause()
+  samplePlaying = new Audio(`voices/${id}.mp3`)
+  samplePlaying.play().catch(() => {})
 }
 
 function obStart() {
@@ -2179,7 +2174,7 @@ function startTour(i = 0) {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.4.0'
+const APP_VERSION = '1.4.1'
 let updateWorker = null
 
 function updateBanner(worker) {

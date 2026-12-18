@@ -2,7 +2,7 @@
 // up on the next load; the PillDrops API and the agents are never cached.
 // A new worker waits until the app asks it to take over (the "Update" button),
 // so an update never reloads the page in the middle of a task.
-const VERSION = '1.4.0'
+const VERSION = '1.4.1'
 const CACHE = 'freefall-control-' + VERSION
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']
 

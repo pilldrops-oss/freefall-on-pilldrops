@@ -34,6 +34,7 @@ APP_FILES = {
     "/version.json": ("version.json", "application/json"),
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
+    **{f"/voices/{v}.mp3": (f"voices/{v}.mp3", "audio/mpeg") for v in ("af_heart", "af_bella", "am_michael", "bf_emma", "bm_george")},
 }
 sys.path.insert(0, HERE)  # python -I leaves the script's folder off the path
 
