@@ -1,0 +1,28 @@
+name: release-app
+on:
+  push:
+    tags: ['app-v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the stamped version
+        run: |
+          v="${GITHUB_REF_NAME#app-v}"
+          grep -q "const VERSION = '$v'" docs/sw.js
+          grep -q "const APP_VERSION = '$v'" docs/app.js
+          grep -q "\"$v\"" docs/version.json
+          node --check docs/app.js
+          node --check docs/sw.js
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#app-v}"
+          (cd docs && zip -r "../freefall-control-$v.zip" .)
+          sha256sum "freefall-control-$v.zip" > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "Freefall Control ${GITHUB_REF_NAME#app-v}" --generate-notes freefall-control-*.zip SHA256SUMS

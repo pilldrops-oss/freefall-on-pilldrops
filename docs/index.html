@@ -76,7 +76,7 @@
   .nav-item .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-item .sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-item > div { min-width: 0; flex: 1; }
-  .nav-foot { border-top: 1px solid var(--border); padding: 10px; display: flex; gap: 6px; }
+  .nav-foot { border-top: 1px solid var(--border); padding: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
   .nav-foot .btn { flex: 1; }
   main { min-width: 0; min-height: 0; overflow: auto; }
   .mobilebar { display: none; }
@@ -191,6 +191,7 @@
   .list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
   .list { list-style: none; margin: 0; padding: 0; } .list li:first-child { border-top: 0; }
   .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .updatebar { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--accent); box-shadow: var(--shadow); font-size: 13px; max-width: calc(100vw - 24px); flex-wrap: wrap; }
   .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 50; max-width: min(380px, calc(100vw - 32px)); }
   .toast { padding: 10px 14px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: var(--shadow); font-size: 13px; }
   .toast.err { background: var(--bad); color: #fff; }
@@ -237,6 +238,8 @@
     <div class="brand"><img src="icon-192.png" alt=""> Freefall Control</div>
     <nav class="nav" id="nav"></nav>
     <div class="nav-foot">
+      <button class="btn sm" id="installBtn" type="button" hidden>Install app</button>
+      <button class="btn ghost sm" id="versionBtn" type="button" title="Check for updates"></button>
       <button class="btn ghost sm" id="helpBtn" type="button"><svg class="i"><use href="#i-help"/></svg> Help</button>
       <button class="btn ghost sm" id="settingsBtn" type="button"><svg class="i"><use href="#i-gear"/></svg> Settings</button>
     </div>

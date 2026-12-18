@@ -1,11 +1,17 @@
 // Keeps the app shell available offline. Network first, so a new version shows
 // up on the next load; the PillDrops API and the agents are never cached.
-const CACHE = 'freefall-control-v4'
+// A new worker waits until the app asks it to take over (the "Update" button),
+// so an update never reloads the page in the middle of a task.
+const VERSION = '1.0.0'
+const CACHE = 'freefall-control-' + VERSION
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)))
-  self.skipWaiting()
+})
+
+self.addEventListener('message', e => {
+  if (e.data === 'SKIP_WAITING') self.skipWaiting()
 })
 
 self.addEventListener('activate', e => {

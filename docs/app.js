@@ -1466,5 +1466,67 @@ function drawPipCanvas() {
 
 // ---------------------------------------------------------------- start
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* works without it */ })
+// ---------------------------------------------------------------- install + update
+
+const APP_VERSION = '1.0.0'
+let installPrompt = null
+let updateWorker = null
+
+function updateBanner(worker) {
+  updateWorker = worker
+  if ($('updateBar')) return
+  const bar = h('div', { class: 'updatebar', id: 'updateBar', role: 'alert' },
+    h('span', {}, 'A new version of Freefall Control is ready.'),
+    h('button', { class: 'btn sm', type: 'button', onclick: () => updateWorker.postMessage('SKIP_WAITING') }, 'Update now'),
+    h('button', { class: 'btn ghost sm', type: 'button', onclick: () => bar.remove() }, 'Later'))
+  document.body.append(bar)
+}
+
+async function checkForUpdate(manual) {
+  const reg = await navigator.serviceWorker?.getRegistration()
+  if (!reg) { if (manual) toast('Updates are not available in this browser', true); return }
+  try { await reg.update() } catch { if (manual) toast('Could not check for updates', true); return }
+  if (reg.waiting) updateBanner(reg.waiting)
+  else if (manual) toast(`You have the latest version (${APP_VERSION})`)
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault()
+  installPrompt = e
+  $('installBtn').hidden = false
+})
+window.addEventListener('appinstalled', () => {
+  installPrompt = null
+  $('installBtn').hidden = true
+  toast('Installed. Open Freefall Control from your apps.')
+})
+$('installBtn').addEventListener('click', async () => {
+  if (!installPrompt) return
+  installPrompt.prompt()
+  await installPrompt.userChoice
+  installPrompt = null
+  $('installBtn').hidden = true
+})
+// iOS Safari has no install prompt: point to Add to Home Screen instead.
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone
+if (/iphone|ipad/i.test(navigator.userAgent) && !standalone) {
+  $('installBtn').hidden = false
+  $('installBtn').addEventListener('click', () => toast('Tap Share, then Add to Home Screen'))
+}
+$('versionBtn').textContent = 'v' + APP_VERSION
+$('versionBtn').addEventListener('click', () => checkForUpdate(true))
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) updateBanner(reg.waiting)
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing
+      w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) updateBanner(w) })
+    })
+    setInterval(() => checkForUpdate(false), 30 * 60 * 1000)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(false) })
+  }).catch(() => { /* works without it */ })
+  let reloading = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading && updateWorker) { reloading = true; location.reload() } })
+}
 route()
