@@ -370,7 +370,7 @@ def grab_screen():
     global screen_taken, screen_id, screen_sig
     with screen_lock:
         if time.monotonic() - screen_taken > 0.5:
-            fresh = SCREEN + ".new"
+            fresh = SCREEN.replace(".jpg", "-new.jpg")  # scrot picks the format from the extension
             subprocess.run(["scrot", "-o", "-q", "55", fresh], env=dict(os.environ, **DISPLAY_ENV), check=False)
             screen_taken = time.monotonic()
             if os.path.exists(fresh):
