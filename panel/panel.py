@@ -23,6 +23,18 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The Freefall app (docs/), served on this agent's own preview so it can drive this one agent.
+APP = os.path.join(os.path.dirname(HERE), "docs")
+APP_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/version.json": ("version.json", "application/json"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+}
 sys.path.insert(0, HERE)  # python -I leaves the script's folder off the path
 
 from chat import Chat  # noqa: E402
@@ -417,9 +429,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/":
-            with open(os.path.join(HERE, "index.html"), "rb") as f:
-                self.reply(200, f.read(), "text/html; charset=utf-8")
+        if path in APP_FILES:
+            with open(os.path.join(APP, APP_FILES[path][0]), "rb") as f:
+                self.reply(200, f.read(), APP_FILES[path][1])
         elif path == "/screen.jpg":
             try:
                 frame, jpeg = grab_screen()

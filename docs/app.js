@@ -6,6 +6,10 @@
 const $ = id => document.getElementById(id)
 const STORE = 'freefall-control'
 const PANEL_PORT = 8080
+// Opened from an agent's own preview address (8080-sb-….pilldrops.app): drive that one agent.
+// The preview is already signed in, so no PillDrops key is needed and the panel is same-origin.
+const LOCAL = location.hostname.match(/^\d+-(sb-[a-z0-9-]+)\./i)?.[1] || null
+if (LOCAL) document.documentElement.classList.add('local')
 const DESKTOP_PORT = 6080
 const REPO = 'https://github.com/pilldrops-oss/freefall-on-pilldrops.git'
 const STATUS_RE = /^(status|progress|what('?s| is) (the )?(status|progress)|what are you doing( now| right now)?|where are you( at)?|how('?s| is) it going)\??$/i
@@ -154,7 +158,7 @@ class Agent {
 
   async connect() {
     if (this.closed) return
-    try {
+    if (LOCAL) { this.base = location.origin; this.token = '' } else try {
       const detail = await api(`/v1/sandboxes/${this.id}`)
       Object.assign(this.info, detail)
       const { token } = await api(`/v1/sandboxes/${this.id}/preview-token?port=${PANEL_PORT}`)
@@ -191,7 +195,10 @@ class Agent {
     if (this.screen) URL.revokeObjectURL(this.screen)
   }
 
-  url(path, extra = '') { return `${this.base}${path}?token=${encodeURIComponent(this.token)}${extra}` }
+  url(path, extra = '') {
+    const query = [this.token ? 'token=' + encodeURIComponent(this.token) : '', extra.replace(/^&/, '')].filter(Boolean).join('&')
+    return this.base + path + (query ? '?' + query : '')
+  }
 
   post(path, body) {
     return fetch(this.url(path), {
@@ -400,6 +407,11 @@ let listError = ''
 let loadedOnce = false
 
 async function loadAgents() {
+  if (LOCAL) {
+    if (!agents.has(LOCAL)) agents.set(LOCAL, new Agent({ id: LOCAL, template: 'desktop', public_port: PANEL_PORT }))
+    loadedOnce = true
+    return changed()
+  }
   try {
     const d = await api('/v1/sandboxes')
     const found = (Array.isArray(d) ? d : d.sandboxes || []).filter(isAgent)
@@ -917,7 +929,7 @@ function voiceUi() {
         : [icon('mic'), h('span', { class: 'lbl' }, 'Start talking')]))
     }
   }
-  $('tapToTalk').hidden = !(voice.want && !voice.unlocked && settings.key)
+  $('tapToTalk').hidden = !(voice.want && !voice.unlocked && (settings.key || LOCAL))
   if (pip?.talk) pip.talk.textContent = s.text
 }
 
@@ -975,7 +987,7 @@ let view = { name: 'none', id: null }
 let els = {} // elements of the mounted view
 
 function route() {
-  if (!settings.key) return mount({ name: 'setup' })
+  if (!settings.key && !LOCAL) return mount({ name: 'setup' })
   if (!loadedOnce) { loadAgents(); return mount({ name: 'loading' }) }
   const m = location.hash.match(/^#agent=(sb-[\w-]+)$/)
   if (m && agents.has(m[1])) return mount({ name: 'agent', id: m[1] })
@@ -1045,10 +1057,10 @@ function renderNav() {
   const sig = JSON.stringify([view.name, view.id, !!settings.key, list.map(a => [a.id, a.name, a.status().key, a.thinking, agentLine(a)])])
   if (sig !== navSig) {
     navSig = sig
-    document.body.classList.toggle('signed-out', !settings.key)
+    document.body.classList.toggle('signed-out', !settings.key && !LOCAL)
     const nav = $('nav')
     navImgs.clear()
-    if (!settings.key) return nav.replaceChildren()
+    if (!settings.key && !LOCAL) return nav.replaceChildren()
     nav.replaceChildren(...[
       list.length > 1 ? h('button', { class: 'all-link' + (view.name === 'overview' ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'all' } },
         icon('grid'), `All agents · ${list.filter(a => a.active || a.thinking).length} busy`) : null,
@@ -1076,7 +1088,7 @@ $('scrim').onclick = closeSidebar
 $('newBtn').onclick = newAgent
 $('helpBtn').onclick = () => $('dlgHelp').showModal()
 $('settingsBtn').onclick = () => {
-  $('settingsWho').textContent = settings.key ? `Signed in to ${apiBase()}. Your API key is stored in this browser only.` : 'Not signed in.'
+  $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open freefall.pilldrops.com to manage all your agents.` : settings.key ? `Signed in to ${apiBase()}. Your API key is stored in this browser only.` : 'Not signed in.'
   $('setSpeak').checked = settings.speak
   $('setNotify').checked = settings.notify
   $('setVoice').value = settings.voiceName || 'af_heart'
@@ -1296,12 +1308,12 @@ function agentView() {
   const menu = () => {
     const list = h('div', { class: 'card menu-list', hidden: true },
       item('film', 'Recordings', () => showRecordings(a)),
-      item('hand', 'Take control of the desktop', () => takeControl(a)),
+      item('hand', 'Take control of the desktop', () => takeControl(a), 'needs-api'),
       item('edit', 'Rename', () => rename(a)),
       item('chat', 'New conversation', async () => { if (await confirmBox('The agent forgets this conversation. Its desktop and files stay as they are.', 'New conversation')) a.post('/chat/clear') }),
       h('hr'),
       item('stop', 'Stop everything and clear the queue', () => stopAll(a)),
-      item('trash', 'Delete agent', () => deleteAgent(a), 'danger'))
+      item('trash', 'Delete agent', () => deleteAgent(a), 'danger needs-api'))
     return h('div', { class: 'menu' },
       h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'More', onclick: ev => { ev.stopPropagation(); const open = list.hidden; closeMenus(); list.hidden = !open } }, icon('more')),
       list)
@@ -1324,7 +1336,7 @@ function agentView() {
   els.caption = h('div', { class: 'caption', 'aria-live': 'polite' })
   els.overlay = h('div', { class: 'overlay' })
   els.big.root.append(els.caption, els.overlay)
-  els.big.root.onclick = () => takeControl(a)
+  if (!LOCAL) els.big.root.onclick = () => takeControl(a)
   els.big.root.title = 'Open the desktop to use it yourself'
   els.mini = h('div', { class: 'mini-screen', title: 'Open the screen', onclick: () => { els.pane = 'screen'; update() } }, els.small.root, h('div', { class: 'tip' }, 'Tap to open the screen'))
   els.rec = h('button', { class: 'btn', type: 'button', title: 'Record the desktop as a video', onclick: () => toggleRecord(a) })
@@ -1339,7 +1351,7 @@ function agentView() {
     h('div', { class: 'right' },
       h('button', { class: 'btn sm back', type: 'button', onclick: () => { els.pane = 'chat'; update() } }, icon('back'), 'Chat'),
       h('div', { class: 'card screen-card' }, els.big.root,
-        h('div', { class: 'screen-actions' }, els.rec, els.pip, h('button', { class: 'btn', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, 'Take over'))),
+        h('div', { class: 'screen-actions' }, els.rec, els.pip, h('button', { class: 'btn needs-api', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, 'Take over'))),
       h('div', { class: 'card jobs' }, h('div', { class: 'jobs-head' }, els.jobsTitle, els.jobsToggle), els.sideBody)))
   return els.root
 }
@@ -1675,7 +1687,7 @@ function drawPipCanvas() {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.2.1'
+const APP_VERSION = '1.3.0'
 let updateWorker = null
 
 function updateBanner(worker) {

@@ -29,16 +29,11 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 It asks once for a PillDrops API key, which stays in that browser and is only sent to the PillDrops API. A new agent needs `ANTHROPIC_API_KEY` in your PillDrops vault; the app offers to save it there, sealed.
 
-## The control panel
+## The agent's own page
 
-- **Talk or type.** Hold **Hold to talk** (or Space) and speak, or type in the box. Your browser turns speech into text, so voice needs Chrome or Edge.
-- **Quick commands run instantly**, with no model call: "open wikipedia.org", "open mousepad", "scroll down", "go back", "new tab".
-- **Give more tasks while it works.** Freefall does one task at a time; new ones wait in the list as *queued* and start when the current one ends.
-- **Ask for status.** Say or type "status" or "what are you doing?", or press **Status**: the panel answers at once from what Freefall is doing (current task, last step, what is queued) and reads it out.
-- **Hear replies.** Finished tasks and Freefall's messages are spoken. Untick **Speak replies** to keep it quiet.
-- **Stop.** **Stop task** (or say "stop") ends the current task and moves on to the next queued one. **Stop all** ends everything and drops the queue.
+Each agent's **Preview** tab (port 8080) shows the same app as freefall.pilldrops.com, set to drive that one agent: the chat, the voice bar, the live screen, desktop jobs, recording and picture-in-picture. It needs no PillDrops key because the preview link already signs you in; starting, deleting and taking over agents stay in the main app.
 
-The panel lets whoever opens it control the desktop, so it stays behind the sandbox's access link. Do not make this sandbox public.
+The page lets whoever opens it control the desktop, so it stays behind the sandbox's access link. Do not make this sandbox public.
 
 ## From the terminal
 
@@ -77,7 +72,7 @@ This setup runs Freefall unattended: no one is there to answer its safety questi
 - installs the accessibility services the desktop's apps use to describe their windows
 - downloads Freefall v0.3.0 (checksum-pinned) and runs its brain inside the sandbox, reachable only from inside it
 - downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds two flags and one command: `--unattended` (the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen), `--interactive` (one open session: each line on stdin is a request, queued while a task runs, and events print as JSON lines), and `open` in drive mode (a site opens in `$BROWSER`, anything else starts as a program)
-- starts the control panel ([`panel/`](panel/)) on port 8080: a small server on Freefall's own Python that keeps one `--interactive` client running, relays requests and events, records the screen, and runs the chat ([`panel/chat.py`](panel/chat.py)): Claude Sonnet 5.5 with a shell tool, a desktop tool (Freefall) and a screenshot tool
+- starts the control panel ([`panel/`](panel/)) on port 8080: a small server on Freefall's own Python that serves the app for this agent, keeps one `--interactive` client running, relays requests and events, records the screen, and runs the chat ([`panel/chat.py`](panel/chat.py)): Claude Sonnet 5.5 with a shell tool, a desktop tool (Freefall) and a screenshot tool
 - builds the speech service ([`panel/voice-setup.sh`](panel/voice-setup.sh), [`panel/voice.py`](panel/voice.py)) in the background: faster-whisper `base.en` and Kokoro, pinned and checksum-checked, on 127.0.0.1 behind the panel
 - installs ffmpeg and the GitHub CLI in the background; an attached `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_PERSONAL_ACCESS_TOKEN` or `GIT_TOKEN` is used for git and gh
 
