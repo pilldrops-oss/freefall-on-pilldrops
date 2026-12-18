@@ -5,10 +5,12 @@ cd "$(dirname "$0")"
 
 APPIMAGE_URL=https://github.com/walidboulanouar/freefall/releases/download/v0.3.0/Freefall-linux-x86_64.AppImage
 APPIMAGE_SHA256=40750bd353c954faa61611cdf4afc6e819dec972d1028a6199eb9b20e6834327
-CLIENT_URL=https://github.com/pilldrops-oss/freefall-on-pilldrops/releases/download/client-v0.3.0-unattended.2/freefall-linux
-CLIENT_SHA256=95ee18fbab96304c6e489aa947f82ae859b8aea288d19e8c5c680920d7de2daf
+CLIENT_URL=https://github.com/pilldrops-oss/freefall-on-pilldrops/releases/download/client-v0.3.0-unattended.3/freefall-linux
+CLIENT_SHA256=4d25565531cea1d363f92db9c4735383e6c7a6e6c1beef29306ab967be70b8f1
 PROVIDER=${FREEFALL_PROVIDER:-anthropic:claude-sonnet-5-5}
 export DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session
+# `open <site>` in Freefall goes to the desktop's own Chromium profile, as a new tab.
+export BROWSER="chromium --no-sandbox --test-type --user-data-dir=/root/.chrome"
 
 fetch() {
   curl -fsSL -o "$1.part" "$2"

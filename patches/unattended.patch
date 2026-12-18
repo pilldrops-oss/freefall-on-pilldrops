@@ -260,10 +260,33 @@ index 5eabc9e..941d2a9 100644
              parse_args(&s(&["--mode", "background"]))
                  .unwrap_err()
 diff --git a/clients/core/src/session.rs b/clients/core/src/session.rs
-index ac2216b..b8a5bad 100644
+index ac2216b..d586320 100644
 --- a/clients/core/src/session.rs
 +++ b/clients/core/src/session.rs
-@@ -289,6 +289,11 @@ impl<T: Transport> Client<T> {
+@@ -65,6 +65,22 @@ pub const ANOTHER_FREEFALL: &str = "another Freefall is running, and its brain s
+      so this run sent nothing. Close that Freefall first (on Windows, the \"Freefall brain\" window on the taskbar), \
+      then start Freefall again";
+ 
++/// What `open NAME` runs on Linux: a site opens in `$BROWSER` (a command
++/// with its arguments; Chromium by default), anything else starts as a
++/// program. A browser already running on the same profile takes the URL as a
++/// new tab.
++fn linux_open_command(name: &str, browser: Option<&str>) -> (String, Vec<String>) {
++    let name = name.trim();
++    let site = name.contains("://") || (name.contains('.') && !name.contains(char::is_whitespace));
++    if !site {
++        return (name.to_lowercase(), Vec::new());
++    }
++    let url = if name.contains("://") { name.to_string() } else { format!("https://{name}") };
++    let mut words = browser.unwrap_or("chromium").split_whitespace().map(String::from);
++    let program = words.next().unwrap_or_else(|| "chromium".into());
++    (program, words.chain([url]).collect())
++}
++
+ fn closed(reason: Option<String>) -> String {
+     match reason {
+         Some(r) => format!("brain closed the session: {r}"),
+@@ -289,6 +305,11 @@ impl<T: Transport> Client<T> {
          self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
      }
  
@@ -275,6 +298,44 @@ index ac2216b..b8a5bad 100644
      /// Capture and send one frame if the scope allows it, then the target's
      /// element table (Private mode). Returns whether a frame was sent.
      pub fn capture_once(&mut self) -> Result<bool, String> {
+@@ -642,6 +663,18 @@ impl<T: Transport> Client<T> {
+         if self.cfg.mode == Mode::DryRun {
+             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+         }
++        if self.cfg.mode == Mode::Drive && cfg!(target_os = "linux") {
++            let (program, args) = linux_open_command(name, std::env::var("BROWSER").ok().as_deref());
++            let mut child = std::process::Command::new(&program)
++                .args(&args)
++                .stdin(std::process::Stdio::null())
++                .stdout(std::process::Stdio::null())
++                .stderr(std::process::Stdio::null())
++                .spawn()
++                .map_err(|e| format!("bad_command: cannot open {name}: {e}"))?;
++            std::thread::spawn(move || child.wait()); // reap it; a browser hands the URL off and exits
++            return Ok(json!({ "via": "spawn", "program": program }));
++        }
+         Err("bad_command: this client cannot open apps or folders yet".into())
+     }
+ 
+@@ -790,6 +823,18 @@ impl<T: Transport> Drop for Client<T> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn open_sends_sites_to_the_browser_and_starts_apps_by_name() {
++        let open = |n: &str| linux_open_command(n, None);
++        assert_eq!(open("wikipedia.org"), ("chromium".into(), vec!["https://wikipedia.org".into()]));
++        assert_eq!(open("http://example.com/a b"), ("chromium".into(), vec!["http://example.com/a b".into()]));
++        assert_eq!(open(" Mousepad "), ("mousepad".into(), vec![]));
++        assert_eq!(open("visual studio code"), ("visual studio code".into(), vec![]));
++        let own = linux_open_command("wikipedia.org", Some("chromium --user-data-dir=/root/.chrome"));
++        assert_eq!(own, ("chromium".into(), vec!["--user-data-dir=/root/.chrome".into(), "https://wikipedia.org".into()]));
++        assert_eq!(linux_open_command("a.org", Some("  ")).0, "chromium");
++    }
++
+     #[test]
+     fn a_refusal_hint_needs_one_unambiguous_input_family() {
+         use crate::lines::parse;
 diff --git a/clients/linux/src/lib.rs b/clients/linux/src/lib.rs
 index 90ce513..508b9f7 100644
 --- a/clients/linux/src/lib.rs

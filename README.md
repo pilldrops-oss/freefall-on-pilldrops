@@ -14,6 +14,7 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 ## The control panel
 
 - **Talk or type.** Hold **Hold to talk** (or Space) and speak, or type in the box. Your browser turns speech into text, so voice needs Chrome or Edge.
+- **Quick commands run instantly**, with no model call: "open wikipedia.org", "open mousepad", "scroll down", "go back", "new tab".
 - **Give more tasks while it works.** Freefall does one task at a time; new ones wait in the list as *queued* and start when the current one ends.
 - **Ask for status.** Say or type "status" or "what are you doing?", or press **Status**: the panel answers at once from what Freefall is doing (current task, last step, what is queued) and reads it out.
 - **Hear replies.** Finished tasks and Freefall's messages are spoken. Untick **Speak replies** to keep it quiet.
@@ -57,7 +58,7 @@ This setup runs Freefall unattended: no one is there to answer its safety questi
 
 - installs the accessibility services the desktop's apps use to describe their windows
 - downloads Freefall v0.3.0 (checksum-pinned) and runs its brain inside the sandbox, reachable only from inside it
-- downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds two flags: `--unattended` (the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen) and `--interactive` (one open session: each line on stdin is a request, queued while a task runs, and events print as JSON lines)
+- downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds two flags and one command: `--unattended` (the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen), `--interactive` (one open session: each line on stdin is a request, queued while a task runs, and events print as JSON lines), and `open` in drive mode (a site opens in `$BROWSER`, anything else starts as a program)
 - starts the control panel ([`panel/`](panel/)) on port 8080: a small server on Freefall's own Python that keeps one `--interactive` client running and relays the page's requests and the client's events
 
 [`scripts/build-client.sh`](scripts/build-client.sh) rebuilds that client from source on Debian 12.

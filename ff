@@ -6,6 +6,7 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 export DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session
+export BROWSER="${BROWSER:-chromium --no-sandbox --test-type --user-data-dir=/root/.chrome}"
 app=${FF_APP:-chromium}
 # Start the app when it is not open yet; the client waits a few seconds for its window.
 pgrep -x "$app" >/dev/null || setsid -f "$app" >/dev/null 2>&1
