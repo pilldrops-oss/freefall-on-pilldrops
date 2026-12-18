@@ -1,0 +1,3 @@
+#!/bin/sh
+# Freefall's own command, run with the Python bundled in its AppImage.
+exec /opt/freefall/squashfs-root/python/bin/python3 -I -c "import sys; from freefall.cli import main; sys.argv[0] = 'freefall'; sys.exit(main())" "$@"

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs one Freefall task on the desktop: ff "search the web for PillDrops"
+# FF_APP picks the app it may see and act in (default chromium); FF_SECONDS caps the run.
+if [ $# -eq 0 ]; then
+  echo 'usage: ff "what to do"   (FF_APP=mousepad ff "..." to work in another app)' >&2
+  exit 2
+fi
+export DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session
+exec freefall-linux --mode drive --private "${FF_APP:-chromium}" --yes --unattended \
+  --seconds "${FF_SECONDS:-300}" --text "$*"

@@ -1,0 +1,52 @@
+# Freefall on PillDrops
+
+Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source computer-use agent, on its own Linux desktop in the cloud. You type what you want done; Freefall looks at the screen, moves the mouse and types until it is done, and you watch it happen live. It works in a throwaway machine, so nothing touches your laptop.
+
+[![Run on PillDrops](https://img.shields.io/badge/Run%20on-PillDrops-111?style=for-the-badge)](https://pilldrops.com/run?repo=pilldrops-oss/freefall-on-pilldrops)
+
+## Run it
+
+1. Click **Run on PillDrops** and sign in. The deploy page opens with this repo and its settings filled in.
+2. Under **Environment variables**, add `ANTHROPIC_API_KEY=<your key>`.
+3. Click **Create sandbox**. The first start installs Freefall in about two minutes.
+4. Open the **Screen** tab to watch the desktop, and the **Terminal** tab to give it tasks:
+
+   ```sh
+   ff "search the web for PillDrops sandboxes and open the first result"
+   ```
+
+   Or from your own machine:
+
+   ```sh
+   pilldrops exec <sandbox-id> -- ff "search the web for PillDrops sandboxes"
+   ```
+
+By default Freefall sees and acts only in Chromium. To work in another app, name it:
+
+```sh
+FF_APP=mousepad ff "write a three-line shopping list: milk, eggs, bread"
+```
+
+Press Ctrl+C in the terminal to stop a task. `FF_SECONDS` caps how long one task may run (300 by default).
+
+## Pick a model
+
+Claude Sonnet 5.5 is the default. Set `FREEFALL_PROVIDER` in the sandbox's environment to use another, with its key, for example `FREEFALL_PROVIDER=openrouter:anthropic/claude-haiku-5.5` with `OPENROUTER_API_KEY`. A task usually takes a few model turns, a few cents on Sonnet.
+
+## Use a throwaway desktop only
+
+This setup runs Freefall unattended: no one is there to answer its safety questions, so it approves them itself. That covers sending messages, deleting, paying and entering passwords. Freefall's hard refusals (for example dangerous shell commands) still apply. Do not sign in to real accounts or enter real payment details on this desktop.
+
+## How it works
+
+`pilldrops.json` picks the `desktop` template and runs `start.sh`, which:
+
+- installs the accessibility services the desktop's apps use to describe their windows
+- downloads Freefall v0.3.0 (checksum-pinned) and runs its brain inside the sandbox, reachable only from inside it
+- downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds an `--unattended` flag: the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen
+
+[`scripts/build-client.sh`](scripts/build-client.sh) rebuilds that client from source on Debian 12.
+
+## License
+
+MIT for this repo. Freefall is MIT licensed by the Freefall contributors; its license is in [`patches/FREEFALL-LICENSE`](patches/FREEFALL-LICENSE) and ships with the client.
