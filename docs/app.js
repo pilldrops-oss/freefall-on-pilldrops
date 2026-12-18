@@ -1348,11 +1348,11 @@ function updateAgent() {
 function updateVoiceView(a) {
   const v = voiceState()
   const working = a.thinking || !!a.active
-  els.vState.textContent = v.key === 'speaking' ? 'Speaking' : working ? 'Working' : v.key === 'hearing' ? v.text : !a.connected ? 'Getting ready' : v.text
+  els.vState.textContent = v.key === 'speaking' ? 'Speaking' : working ? 'Working' : v.key === 'hearing' ? v.text : !a.connected ? (a.status().text === 'Starting' ? 'Getting ready' : a.status().text) : v.text
   const lastUser = [...a.chat].reverse().find(c => c.role === 'user')
   const lastBot = [...a.chat].reverse().find(c => c.role === 'assistant')
   els.vYou.textContent = lastUser ? lastUser.text : ''
-  const bot = a.draft?.text || lastBot?.text || (a.connected ? 'What should I do?' : 'Getting ready…')
+  const bot = a.draft?.text || lastBot?.text || (a.connected ? 'What should I do?' : a.status().text === 'Starting' ? 'Getting ready…' : a.status().text + '…')
   const key = a.draft ? 'd' + a.draft.mid : 'm' + a.chat.indexOf(lastBot)
   if (key !== els.vKey) {
     els.vKey = key
