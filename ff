@@ -6,5 +6,8 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 export DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session
-exec freefall-linux --mode drive --private "${FF_APP:-chromium}" --yes --unattended \
+app=${FF_APP:-chromium}
+# Start the app when it is not open yet; the client waits a few seconds for its window.
+pgrep -x "$app" >/dev/null || setsid -f "$app" >/dev/null 2>&1
+exec freefall-linux --mode drive --private "$app" --yes --unattended \
   --seconds "${FF_SECONDS:-300}" --text "$*"

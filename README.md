@@ -21,7 +21,7 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
    pilldrops exec <sandbox-id> -- ff "search the web for PillDrops sandboxes"
    ```
 
-By default Freefall sees and acts only in Chromium. To work in another app, name it:
+By default Freefall sees and acts only in Chromium. To work in another app, name it; `ff` opens it if it isn't running:
 
 ```sh
 FF_APP=mousepad ff "write a three-line shopping list: milk, eggs, bread"
