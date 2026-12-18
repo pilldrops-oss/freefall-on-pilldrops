@@ -349,10 +349,11 @@ function speak(text, agent) {
       headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' },
       body: JSON.stringify({ text, voice: settings.voiceName || 'af_heart' }),
     }).then(r => (r.ok ? r.blob() : null)).catch(() => null)
-    voice.queue.push({ clip, gen })
+    voice.queue.push({ clip, gen, text })
     if (!voice.playing) playNext()
   } else if (window.speechSynthesis) {
     const u = new SpeechSynthesisUtterance(text)
+    voice.saying = text
     voice.speaking++
     browserListenPause()
     u.onend = u.onerror = () => {
@@ -374,6 +375,7 @@ async function playNext() {
   const url = URL.createObjectURL(blob)
   const audio = new Audio(url)
   voice.playing = audio
+  voice.saying = next.text
   audio.onended = audio.onerror = () => {
     URL.revokeObjectURL(url)
     if (voice.playing === audio) playNext()
@@ -879,18 +881,29 @@ function voiceButton() {
 
 function voiceUi() {
   const s = voiceState()
-  const busy = voiceAgent()?.thinking || voiceAgent()?.active
+  const a = voiceAgent()
+  const busy = a?.thinking || a?.active
+  // While it works and you are not talking, the bar shows its current step.
+  const key = busy && (s.key === 'on' || s.key === 'off') ? 'thinking' : s.key
   for (const b of document.querySelectorAll('.voice-btn')) {
-    // The big orb shows the agent at work even with the microphone off.
-    const key = busy && (s.key === 'on' || (s.key === 'off' && b.classList.contains('big-orb'))) ? 'thinking' : s.key
-    if (b.dataset.v !== key && !b.classList.contains('big-orb')) b.replaceChildren(icon(key === 'speaking' ? 'speaker' : key === 'off' || key === 'none' ? 'mic-off' : 'mic'))
+    if (b.dataset.v !== key) b.replaceChildren(icon(key === 'speaking' ? 'speaker' : s.key === 'off' || key === 'none' ? 'mic-off' : 'mic'))
     b.dataset.v = key
-    if (b.parentElement?.classList.contains('orb-wrap')) b.parentElement.dataset.v = key // its glow takes the same colour
     b.disabled = key === 'none'
     b.title = s.text
     b.setAttribute('aria-label', s.text)
   }
-  for (const t of document.querySelectorAll('.voice-text')) t.textContent = s.hint
+  for (const bar of document.querySelectorAll('.vbar')) bar.dataset.v = key
+  const label = key === 'thinking' ? (s.key === 'off' ? 'Working · voice off' : 'Working') : s.text
+  const line = voice.interim ? '“' + voice.interim + '”'
+    : s.key === 'speaking' && voice.saying ? voice.saying
+    : busy && a ? nowLine(a) || 'Working on it…'
+    : s.hint
+  for (const t of document.querySelectorAll('.voice-label')) if (t.textContent !== label) t.textContent = label
+  for (const t of document.querySelectorAll('.voice-line')) if (t.textContent !== line) t.textContent = line
+  for (const m of document.querySelectorAll('.voice-mute')) {
+    const want = voice.want ? 'Mute' : 'Unmute'
+    if (m.dataset.w !== want) { m.dataset.w = want; m.replaceChildren(icon(voice.want ? 'mic-off' : 'mic'), h('span', { class: 'lbl' }, want)) }
+  }
   $('tapToTalk').hidden = !(voice.want && !voice.unlocked && settings.key)
   if (pip?.talk) pip.talk.textContent = s.text
 }
@@ -939,7 +952,7 @@ document.addEventListener('keydown', unlockVoice)
 const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
 document.addEventListener('keydown', ev => {
   if (document.querySelector('dialog[open]')) return
-  if (ev.key === '/' && !typing() && composer) { ev.preventDefault(); composer.input.focus() }
+  if (ev.key === '/' && !typing() && composer) { ev.preventDefault(); openTyping(composer.input.closest('.vbar')) }
   if (ev.key === 'Escape' && voice.speaking) stopSpeaking()
 })
 
@@ -1013,23 +1026,34 @@ function agentLine(a) {
 // Sidebar ----------------------------------------------------------------
 
 let navSig = ''
+const navImgs = new Map() // agent id -> its thumbnail <img> in the sidebar
 function renderNav() {
   const list = sortedAgents()
-  const sig = JSON.stringify([view.name, view.id, !!settings.key, list.map(a => [a.id, a.name, a.status().key, agentLine(a)])])
-  if (sig === navSig) return
-  navSig = sig
-  document.body.classList.toggle('signed-out', !settings.key)
-  const nav = $('nav')
-  if (!settings.key) return nav.replaceChildren()
-  nav.replaceChildren(...[
-    list.length > 1 ? h('button', { class: 'nav-item' + (view.name === 'overview' ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'all' } },
-      icon('grid'), h('div', {}, h('div', { class: 't' }, 'All agents'), h('div', { class: 'sub' }, `${list.length} agents · ${list.filter(a => a.active || a.thinking).length} busy`))) : null,
-    list.length ? h('div', { class: 'nav-title' }, 'Your agents') : null,
-    ...list.map(a => h('button', { class: 'nav-item' + (view.id === a.id ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'agent=' + a.id } },
-      h('span', { class: 'pill bare s-' + (a.thinking && a.connected ? 'thinking' : a.status().key) }, h('span', { class: 'dot' })),
-      h('div', {}, h('div', { class: 't' }, a.name), h('div', { class: 'sub' }, agentLine(a))))),
-    list.length ? null : h('p', { class: 'small muted', style: 'padding: 8px' }, 'No agents yet.'),
-  ].filter(Boolean))
+  const sig = JSON.stringify([view.name, view.id, !!settings.key, list.map(a => [a.id, a.name, a.status().key, a.thinking, agentLine(a)])])
+  if (sig !== navSig) {
+    navSig = sig
+    document.body.classList.toggle('signed-out', !settings.key)
+    const nav = $('nav')
+    navImgs.clear()
+    if (!settings.key) return nav.replaceChildren()
+    nav.replaceChildren(...[
+      list.length > 1 ? h('button', { class: 'all-link' + (view.name === 'overview' ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'all' } },
+        icon('grid'), `All agents · ${list.filter(a => a.active || a.thinking).length} busy`) : null,
+      ...list.map(a => {
+        const img = h('img', { alt: '' })
+        navImgs.set(a.id, img)
+        return h('button', { class: 'agent-card' + (view.id === a.id ? ' on' : ''), type: 'button', onclick: () => { location.hash = 'agent=' + a.id } },
+          h('div', { class: 'thumb' }, img),
+          h('div', { class: 'head' }, h('b', {}, a.name), pillFor(a)),
+          h('div', { class: 'sub' }, agentLine(a)))
+      }),
+      list.length ? null : h('p', { class: 'small muted', style: 'padding: 8px' }, 'No agents yet. Press + to start one.'),
+    ].filter(Boolean))
+  }
+  for (const [id, img] of navImgs) {
+    const shot = agents.get(id)?.screen
+    if (shot && img.src !== shot) img.src = shot
+  }
 }
 
 function openSidebar() { $('sidebar').classList.add('open'); $('scrim').classList.add('open') }
@@ -1101,9 +1125,9 @@ function setupView() {
   const go = h('button', { class: 'btn primary lg block', type: 'submit' }, 'Sign in')
   return h('div', { class: 'page' }, h('div', { class: 'hero' },
     heroOrb(),
-    h('h1', {}, 'Talk to your ', h('span', { class: 'grad' }, 'agents')),
+    h('h1', {}, 'Talk to your agents'),
     h('p', { class: 'muted' }, 'Each agent is a computer in the cloud. Tell it what you need: it works on your GitHub repositories and its own desktop, and you watch it happen.'),
-    h('form', { class: 'card pad', style: 'text-align:left; margin-top: 24px', onsubmit: async ev => {
+    h('form', { class: 'card pad', style: 'text-align:left; margin-top: 28px', onsubmit: async ev => {
       ev.preventDefault()
       if (!key.value.trim()) return (err.textContent = 'Paste an API key first.')
       const before = { ...settings }
@@ -1128,7 +1152,7 @@ function setupView() {
 }
 
 function heroOrb() {
-  return h('div', { class: 'orb-wrap', style: 'width: 132px; margin: 0 auto', 'data-v': 'speaking' }, h('div', { class: 'big-orb brand', 'data-v': 'speaking' }))
+  return h('div', { class: 'hero-orb' })
 }
 
 function loadingView() {
@@ -1138,7 +1162,7 @@ function loadingView() {
 function emptyView() {
   return h('div', { class: 'page' }, h('div', { class: 'hero' },
     heroOrb(),
-    h('h1', {}, 'Start your ', h('span', { class: 'grad' }, 'agent')),
+    h('h1', {}, 'Start your agent'),
     h('p', { class: 'muted' }, 'It gets its own computer in the cloud and is ready in about a minute. Then just talk to it.'),
     listError ? h('p', { style: 'color: var(--bad)' }, listError) : null,
     h('div', { class: 'row center', style: 'margin-top: 22px' },
@@ -1146,13 +1170,26 @@ function emptyView() {
     h('p', { class: 'small' }, h('a', { href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'How it works'))))
 }
 
-// The message box with the voice button, shared by the agent page and All agents.
-function composerBox(input, send, ...extra) {
-  return h('div', { class: 'composer' },
-    h('form', { onsubmit: ev => { ev.preventDefault(); send(input.value); input.value = '' } },
-      voiceButton(),
-      h('div', { class: 'field' }, input, ...extra, h('button', { class: 'btn primary send', type: 'submit', 'aria-label': 'Send' }, icon('send')))),
-    h('div', { class: 'hint voice-text' }))
+// The floating voice bar: the orb, a waveform, what it hears or says, and Type / Mute.
+// Type swaps the middle for a text box; Escape or an empty box swaps it back.
+function vbarBox(input, send, ...extra) {
+  let bar
+  const form = h('form', { class: 'vtype', onsubmit: ev => { ev.preventDefault(); send(input.value); input.value = '' } },
+    input, ...extra, h('button', { class: 'vbtn send', type: 'submit', 'aria-label': 'Send' }, icon('send')))
+  input.addEventListener('keydown', ev => { if (ev.key === 'Escape') { input.value = ''; bar.classList.remove('typing') } })
+  input.addEventListener('blur', () => setTimeout(() => { if (!input.value && document.activeElement?.closest('.vbar') !== bar) bar.classList.remove('typing') }, 150))
+  bar = h('div', { class: 'vbar' },
+    voiceButton(),
+    h('div', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'), h('i')),
+    h('div', { class: 'vtext' }, h('div', { class: 'vlabel voice-label' }), h('div', { class: 'vline voice-line' })),
+    form,
+    h('button', { class: 'vbtn', type: 'button', onclick: () => (bar.classList.contains('typing') ? bar.classList.remove('typing') : openTyping(bar)) }, icon('keyboard'), h('span', { class: 'lbl' }, 'Type')),
+    h('button', { class: 'vbtn voice-mute', type: 'button', onclick: () => setListening(!voice.want) }))
+  return bar
+}
+function openTyping(bar) {
+  bar.classList.add('typing')
+  bar.querySelector('.vtype input').focus()
 }
 
 // All agents -------------------------------------------------------------
@@ -1180,7 +1217,7 @@ function overviewView() {
     h('div', { class: 'page-head' },
       h('h1', {}, 'All agents'), els.count = h('span', { class: 'muted' }), h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary', type: 'button', onclick: newAgent }, icon('plus'), 'New agent')),
-    h('div', { class: 'card' }, composerBox(input, submit, target)),
+    vbarBox(input, submit, target),
     els.grid)
 }
 
@@ -1201,13 +1238,13 @@ function updateOverview() {
     if (!t) {
       const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Message ' + a.name + '…', 'aria-label': 'Message ' + a.name })
       const open = () => { location.hash = 'agent=' + a.id }
-      t = { img: h('img', { alt: 'Live view of ' + a.name }), pillBox: h('span'), name: h('span'), what: h('div', { class: 'what' }), stop: h('button', { class: 'btn sm stop', type: 'button', onclick: () => stopTask(a) }, icon('stop'), 'Stop') }
+      t = { img: h('img', { alt: 'Live view of ' + a.name }), pillBox: h('span'), name: h('span'), what: h('div', { class: 'what' }), stop: h('button', { class: 'btn sm stop', type: 'button', onclick: () => stopTask(a) }, 'Stop') }
       t.root = h('div', { class: 'card tile' },
         h('div', { class: 'shot', onclick: open, title: 'Open ' + a.name }, t.img, t.pillBox),
         h('div', { class: 'body' },
           h('div', { class: 'name' }, t.name, h('span', { class: 'spacer' }), t.stop, h('button', { class: 'btn sm', type: 'button', onclick: open }, 'Open')),
           t.what,
-          h('form', { class: 'mini', onsubmit: ev => { ev.preventDefault(); request(a, input.value); input.value = '' } }, input, h('button', { class: 'btn primary send', type: 'submit', 'aria-label': 'Send' }, icon('send')))))
+          h('form', { class: 'mini', onsubmit: ev => { ev.preventDefault(); request(a, input.value); input.value = '' } }, input, h('button', { class: 'btn ink', type: 'submit', 'aria-label': 'Send' }, icon('send')))))
       els.tiles.set(a.id, t)
     }
     if (reorder) els.grid.append(t.root) // moving a node would blur a focused input, so only on change
@@ -1223,14 +1260,14 @@ function updateOverview() {
 
 function agentView() {
   const a = agents.get(view.id)
-  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Message ' + a.name + '…', 'aria-label': 'Message' })
-  composer = { input, submit: text => request(a, text) }
-  els.input = input
-  els.side = 'tasks'
-  els.pane = 'main'
+  els.pane = 'chat'
+  els.jobsTab = 'jobs'
   els.seen = 0
   els.openSteps = new Set()
   els.openTools = new Set()
+  const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Message ' + a.name + '…', 'aria-label': 'Message' })
+  composer = { input, submit: text => request(a, text) }
+  els.input = input
   const item = (ic, label, fn, cls) => h('button', { type: 'button', class: cls || '', onclick: () => { closeMenus(); fn() } }, icon(ic), label)
   const menu = () => {
     const list = h('div', { class: 'card menu-list', hidden: true },
@@ -1245,133 +1282,79 @@ function agentView() {
       h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'More', onclick: ev => { ev.stopPropagation(); const open = list.hidden; closeMenus(); list.hidden = !open } }, icon('more')),
       list)
   }
-  const stopBtn = () => h('button', { class: 'btn sm stop', type: 'button', title: 'Stop what it is doing', onclick: () => stopTask(a) }, icon('stop'), 'Stop')
+  const stopBtn = () => h('button', { class: 'btn sm stop', type: 'button', title: 'Stop what it is doing', onclick: () => stopTask(a) }, 'Stop')
   els.stops = [stopBtn(), stopBtn()]
   $('mobileActions').replaceChildren(els.stops[1], menu())
-  // Voice and Chat switch the conversation; on a phone, Screen shows the desktop instead.
-  const modeBtn = id => h('button', { type: 'button', 'data-k': id, onclick: () => {
-    if (id === 'screen') els.pane = 'screen'
-    else {
-      els.pane = 'main'
-      settings.mode = id
-      saveSettings()
-      els.chatSig = ''
-      els.forceEnd = true
-    }
-    update()
-  } }, icon({ voice: 'wave', chat: 'chat', screen: 'screen' }[id]), { voice: 'Voice', chat: 'Chat', screen: 'Screen' }[id])
-  els.screenDot = h('span', { class: 'pill bare s-working' }, h('span', { class: 'dot' }))
-  els.segs = [h('div', { class: 'seg', role: 'tablist' }, modeBtn('voice'), modeBtn('chat')),
-    h('div', { class: 'seg panes', role: 'tablist' }, modeBtn('voice'), modeBtn('chat'), modeBtn('screen'))]
-  els.segs[1].lastChild.append(els.screenDot)
   els.name = h('h1', { title: 'Rename', onclick: () => rename(a) })
-  els.pill = h('span')
-  els.meta = h('span', { class: 'small muted meta' })
-
-  els.bigOrb = h('button', { class: 'big-orb voice-btn', type: 'button', onclick: voiceToggle })
-  els.vState = h('div', { class: 'v-state' })
-  els.vYou = h('div', { class: 'v-you' })
-  els.vBot = h('div', { class: 'v-bot' })
-  els.vNow = h('div', { class: 'v-now' })
-  els.vReady = h('div')
-  els.vTip = h('div', { class: 'small muted' }, 'Just talk. Try “How many open pull requests are on owner/repo?”')
-  els.vMute = h('button', { class: 'btn', type: 'button', onclick: () => setListening(!voice.want) })
-  els.voiceView = h('div', { class: 'voice-view' },
-    h('div', { class: 'orb-wrap' }, els.bigOrb), els.vState, els.vYou, els.vBot, els.vNow, els.vReady, els.vTip,
-    h('div', { class: 'v-controls' }, els.vMute,
-      h('button', { class: 'btn', type: 'button', onclick: () => els.segs[0].children[1].click() }, icon('keyboard'), 'Type instead')))
+  els.meta = h('span', { class: 'small muted' })
   els.chatBody = h('div', { class: 'chat-scroll' })
-  els.chatWrap = h('div', { class: 'chat-wrap' }, els.chatBody, composerBox(input, composer.submit))
 
-  els.rec = h('button', { class: 'btn ghost sm', type: 'button', title: 'Record the desktop as a video', onclick: () => toggleRecord(a) })
-  els.pip = h('button', { class: 'btn ghost sm', type: 'button', title: 'Keep a small live window on top', onclick: () => openPip(a).catch(e => toast('Picture-in-picture failed: ' + e.message, true)) })
-  els.img = h('img', { alt: 'Live view of ' + a.name })
-  els.overlay = h('div', { class: 'overlay' })
-  els.live = h('span', { class: 'live' })
+  // The screen: a card on the right, and on a phone a mini player over the chat that opens it.
+  const screen = () => {
+    const s = { img: h('img', { alt: 'Live view of ' + a.name }), live: h('span', { class: 'live' }) }
+    s.root = h('div', { class: 'screen' }, s.img, s.live)
+    return s
+  }
+  els.big = screen()
+  els.small = screen()
   els.caption = h('div', { class: 'caption', 'aria-live': 'polite' })
-  els.sideBody = h('div', { class: 'side-scroll' })
-  const sideBtn = (id, label) => h('button', { type: 'button', 'data-k': id, onclick: () => { els.side = id; els.sideSig = ''; update() } }, label)
-  els.sideTabs = h('div', { class: 'seg', role: 'tablist' }, sideBtn('tasks', 'Desktop jobs'), sideBtn('log', 'Activity'))
-  els.body = h('div', { class: 'agent-body' },
-    h('div', { class: 'card convo' }, els.voiceView, els.chatWrap),
-    h('div', { class: 'screen-col' },
-      h('div', { class: 'card screen-card' },
-        h('div', { class: 'screen' }, els.img, els.live, els.caption, els.overlay),
-        h('div', { class: 'screen-bar' }, els.rec, els.pip,
-          h('button', { class: 'btn ghost sm', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, icon('hand'), h('span', { class: 'lbl' }, 'Take control')))),
-      h('div', { class: 'card side-panel' }, els.sideTabs, els.sideBody)))
-  return h('div', { class: 'agent' },
-    h('div', { class: 'agent-head' }, els.name, els.pill, els.meta, h('span', { class: 'spacer' }), els.segs[0], els.stops[0], menu()),
-    els.segs[1], els.body)
+  els.overlay = h('div', { class: 'overlay' })
+  els.big.root.append(els.caption, els.overlay)
+  els.big.root.onclick = () => takeControl(a)
+  els.big.root.title = 'Open the desktop to use it yourself'
+  els.mini = h('div', { class: 'mini-screen', title: 'Open the screen', onclick: () => { els.pane = 'screen'; update() } }, els.small.root, h('div', { class: 'tip' }, 'Tap to open the screen'))
+  els.rec = h('button', { class: 'btn', type: 'button', title: 'Record the desktop as a video', onclick: () => toggleRecord(a) })
+  els.pip = h('button', { class: 'btn', type: 'button', title: 'Keep a small live window on top', onclick: () => openPip(a).catch(e => toast('Picture-in-picture failed: ' + e.message, true)) })
+  els.jobsTitle = h('b')
+  els.jobsToggle = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { els.jobsTab = els.jobsTab === 'jobs' ? 'log' : 'jobs'; els.sideSig = ''; update() } })
+  els.sideBody = h('div', { class: 'jobs-scroll' })
+  els.root = h('div', { class: 'agent' },
+    h('div', { class: 'center' },
+      h('div', { class: 'agent-head' }, els.name, els.meta, h('span', { class: 'spacer' }), els.stops[0], menu()),
+      els.mini, els.chatBody, vbarBox(input, composer.submit)),
+    h('div', { class: 'right' },
+      h('button', { class: 'btn sm back', type: 'button', onclick: () => { els.pane = 'chat'; update() } }, icon('back'), 'Chat'),
+      h('div', { class: 'card screen-card' }, els.big.root,
+        h('div', { class: 'screen-actions' }, els.rec, els.pip, h('button', { class: 'btn', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, 'Take over'))),
+      h('div', { class: 'card jobs' }, h('div', { class: 'jobs-head' }, els.jobsTitle, els.jobsToggle), els.sideBody)))
+  return els.root
 }
 
 function updateAgent() {
   const a = agents.get(view.id)
   if (!a) return
   const s = a.status()
-  const mode = settings.mode === 'chat' ? 'chat' : 'voice'
   els.name.textContent = a.name
-  els.pill.replaceChildren(pillFor(a))
   els.meta.textContent = [a.queue.length ? `${a.queue.length} queued` : '', left(a.info.expires_at)].filter(Boolean).join(' · ')
   for (const b of els.stops) b.hidden = !a.active && !a.thinking
-  els.rec.className = 'btn ghost sm' + (a.recording ? ' rec-on' : '')
-  els.rec.replaceChildren(icon('rec'), h('span', { class: a.recording ? '' : 'lbl' }, a.recording ? 'Stop recording' : 'Record'))
+  els.rec.className = 'btn' + (a.recording ? ' rec-on' : '')
+  els.rec.textContent = a.recording ? 'Stop ' + dur(nowSec() - a.recSince) : 'Record'
   els.rec.disabled = !a.connected
-  els.pip.replaceChildren(icon('pip'), h('span', { class: 'lbl' }, pip?.agent === a ? 'Close PiP' : 'Picture-in-picture'))
-  els.live.className = 'live' + (a.recording ? ' rec' : '')
-  els.live.hidden = !a.connected || !a.screen
-  els.live.replaceChildren(h('span', { class: 'dot' }), a.recording ? 'Rec ' + dur(nowSec() - a.recSince) : 'Live')
-  if (a.screen && els.img.src !== a.screen) els.img.src = a.screen
+  els.pip.textContent = pip?.agent === a ? 'Close' : 'Pop out'
+  for (const sc of [els.big, els.small]) {
+    if (a.screen && sc.img.src !== a.screen) sc.img.src = a.screen
+    sc.live.hidden = !a.connected || !a.screen
+    sc.live.className = 'live' + (a.recording ? ' rec' : '')
+    sc.live.replaceChildren(h('span', { class: 'dot' }, ''), a.recording ? 'Rec ' + dur(nowSec() - a.recSince) : 'Live')
+  }
   const cap = a.caption()
-  const capText = cap ? cap.task + '\n' + cap.step : ''
+  const capText = cap && a.active ? cap.task + '\n' + cap.step : ''
   if (capText !== els.capText) {
     els.capText = capText
-    els.caption.replaceChildren(...(cap ? [h('b', {}, cap.task), cap.step] : []))
+    els.caption.replaceChildren(...(capText ? [h('b', {}, cap.task), cap.step] : []))
   }
   els.overlay.hidden = a.connected && !!a.screen
   els.overlay.replaceChildren(h('div', {},
     a.gone ? 'This agent no longer exists.' : [h('div', { class: 'spinner' }), s.text === 'Starting' ? 'Getting ready… the first start takes about a minute.' : !a.connected ? s.text + '…' : 'Loading the screen…']))
   $('mobileTitle').textContent = a.name
   $('mobilePill').replaceChildren(pillFor(a))
-  els.body.dataset.pane = els.pane
-  for (const seg of els.segs) for (const b of seg.children) b.classList.toggle('on', b.dataset.k === 'screen' ? els.pane === 'screen' : els.pane === 'main' && b.dataset.k === mode)
-  els.screenDot.hidden = !a.active
-  els.voiceView.hidden = mode !== 'voice'
-  els.chatWrap.hidden = mode !== 'chat'
-  for (const b of els.sideTabs.children) b.classList.toggle('on', b.dataset.k === els.side)
-  if (mode === 'voice') updateVoiceView(a)
-  else renderChat(a)
-  if (els.side === 'tasks') renderTasks(a)
+  els.root.dataset.pane = els.pane
+  els.jobsTitle.textContent = els.jobsTab === 'jobs' ? 'Desktop jobs' : 'Activity'
+  els.jobsToggle.textContent = els.jobsTab === 'jobs' ? 'Activity' : 'Jobs'
+  renderChat(a)
+  if (els.jobsTab === 'jobs') renderJobs(a)
   else renderActivity(a)
   voiceUi()
-}
-
-// Voice mode: the orb, the last thing you said, the reply, and what it is doing right now.
-function updateVoiceView(a) {
-  const v = voiceState()
-  const working = a.thinking || !!a.active
-  els.vState.textContent = v.key === 'speaking' ? 'Speaking' : working ? 'Working' : v.key === 'hearing' ? v.text : !a.connected ? (a.status().text === 'Starting' ? 'Getting ready' : a.status().text) : v.text
-  const lastUser = [...a.chat].reverse().find(c => c.role === 'user')
-  const lastBot = [...a.chat].reverse().find(c => c.role === 'assistant')
-  els.vYou.textContent = lastUser ? lastUser.text : ''
-  const bot = a.draft?.text || lastBot?.text || (a.connected ? 'What should I do?' : a.status().text === 'Starting' ? 'Getting ready…' : a.status().text + '…')
-  const key = a.draft ? 'd' + a.draft.mid : 'm' + a.chat.indexOf(lastBot)
-  if (key !== els.vKey) {
-    els.vKey = key
-    els.vBot.classList.remove('swap')
-    void els.vBot.offsetWidth // restart the animation
-    els.vBot.classList.add('swap')
-  }
-  if (els.vBot.textContent !== bot) els.vBot.textContent = bot
-  const results = new Set(a.chat.filter(c => c.role === 'tool_result').map(c => c.tid))
-  const running = a.thinking && [...a.chat].reverse().find(c => c.role === 'tool' && !results.has(c.tid))
-  const t = a.activeTask()
-  const now = running ? toolLabel(running)[1] : t ? 'Desktop: ' + (t.steps.at(-1)?.line || t.title) : ''
-  els.vNow.hidden = !now
-  if (now && els.vNow.textContent !== now) els.vNow.replaceChildren(h('span', { class: 'spinner' }), h('span', {}, now))
-  els.vReady.replaceChildren(...[readySteps(a)].filter(Boolean))
-  els.vTip.hidden = !a.connected || a.chat.length > 0
-  els.vMute.replaceChildren(icon(voice.want ? 'mic-off' : 'mic'), voice.want ? 'Mute' : 'Unmute')
 }
 
 function toolLabel(item) {
@@ -1381,6 +1364,23 @@ function toolLabel(item) {
   if (item.name === 'look_at_screen') return ['eye', 'Looked at the screen']
   if (item.name === 'stop_computer_task') return ['stop', 'Stopped the desktop job']
   return ['gear', item.name]
+}
+
+// A step in two or three words for the folded "Worked" card: "git clone", "npm test", "desktop".
+function stepChip(item) {
+  if (item.name !== 'shell') return { computer_task: 'desktop', look_at_screen: 'looked', stop_computer_task: 'stopped' }[item.name] || item.name
+  const line = String(item.input?.command || '').split('\n')[0].replace(/^(\s*(cd|export|set)\s[^;&]*(&&|;)\s*)+/, '').trim()
+  return line.split(/\s+/).slice(0, 2).join(' ').slice(0, 24) || 'command'
+}
+
+// What the agent is doing this moment, for the voice bar.
+function nowLine(a) {
+  const results = new Set(a.chat.filter(c => c.role === 'tool_result').map(c => c.tid))
+  const running = a.thinking && [...a.chat].reverse().find(c => c.role === 'tool' && !results.has(c.tid))
+  if (running) return toolLabel(running)[1]
+  const t = a.activeTask()
+  if (t) return 'Desktop: ' + (t.steps.at(-1)?.line || t.title)
+  return a.thinking ? 'Working on it…' : ''
 }
 
 // How far a new agent is with starting up; nothing once it is all ready.
@@ -1395,15 +1395,15 @@ function readySteps(a) {
 function welcome(a) {
   if (!a.connected && a.status().text !== 'Starting') return h('div', { class: 'welcome' }, h('div', { class: 'spinner dark' }), h('p', { class: 'muted' }, a.status().text + '…'))
   const fill = text => {
+    openTyping(els.input.closest('.vbar'))
     els.input.value = text
-    els.input.focus()
     const at = text.indexOf('owner/repo')
     if (at >= 0) els.input.setSelectionRange(at, at + 10)
   }
   const ready = a.connected && a.voiceReady
   return h('div', { class: 'welcome' },
     h('h2', {}, ready ? 'What should I do?' : a.connected ? 'Almost ready' : 'Getting ready…'),
-    h('p', { class: 'muted' }, a.connected ? 'Just talk, or type below. I work on your GitHub repositories, use my desktop, and answer questions.' : 'This takes about a minute the first time.'),
+    h('p', { class: 'muted' }, a.connected ? 'Just talk. I work on your GitHub repositories, use my desktop, and answer questions.' : 'This takes about a minute the first time.'),
     readySteps(a),
     a.connected ? h('div', { class: 'ideas' }, ...IDEAS.map(([ic, title, text]) =>
       h('button', { class: 'idea', type: 'button', onclick: () => fill(text) }, h('b', {}, icon(ic), title), h('span', {}, text)))) : null)
@@ -1414,32 +1414,32 @@ function renderChat(a) {
   const sig = JSON.stringify([a.chat.length, a.draft?.text.length, a.thinking, a.connected, !!a.voiceReady, [...els.openTools]])
   if (sig === els.chatSig) return
   els.chatSig = sig
-  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 40
+  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 60
   const results = new Map(a.chat.filter(c => c.role === 'tool_result').map(c => [c.tid, c]))
   const toggle = id => ev => { if (ev.target.open) els.openTools.add(id); else els.openTools.delete(id); els.chatSig = '' }
   const toolRow = c => {
     const r = results.get(c.tid)
     const [ic, label] = toolLabel(c)
-    const state = !r ? 'run' : r.ok ? 'ok' : 'bad'
     const full = c.name === 'shell' ? String(c.input?.command || '') : ''
-    return h('details', { class: 'tool t-' + state, open: els.openTools.has(c.tid), ontoggle: toggle(c.tid) },
-      h('summary', {}, icon(ic), h('span', { class: 'tl' }, label), h('span', { class: 'ts' }, state === 'run' ? 'running…' : state === 'ok' ? 'done' : 'failed')),
+    return h('details', { class: 'tool t-' + (!r ? 'run' : r.ok ? 'ok' : 'bad'), open: els.openTools.has(c.tid), ontoggle: toggle(c.tid) },
+      h('summary', {}, icon(ic), h('span', { class: 'tl' }, label), h('span', { class: 'ts' }, !r ? 'running…' : r.ok ? 'done' : 'failed')),
       full.includes('\n') || full.length > 90 ? h('pre', {}, full) : null,
       r && r.output && r.output !== 'screenshot' ? h('pre', {}, r.output) : null)
   }
-  // Steps between two messages fold into one line, like a chat assistant shows its work.
+  // Steps between two messages fold into one "Worked" card; the step still running shows on its own line.
   const out = []
   let steps = []
   const flush = () => {
-    if (steps.length === 1) out.push(toolRow(steps[0]))
-    else if (steps.length) {
+    const running = steps.length && !results.has(steps.at(-1).tid) ? steps.pop() : null
+    if (steps.length) {
       const id = 'g' + steps[0].tid
-      const last = steps.at(-1)
-      const running = !results.has(last.tid)
-      out.push(h('details', { class: 'tool group t-' + (running ? 'run' : 'ok'), open: els.openTools.has(id), ontoggle: toggle(id) },
-        h('summary', {}, icon(toolLabel(last)[0]), h('span', { class: 'tl' }, running ? toolLabel(last)[1] : `Worked · ${steps.length} steps`), h('span', { class: 'ts' }, running ? `step ${steps.length}…` : 'done')),
-        h('div', { class: 'group-body' }, ...steps.map(toolRow))))
+      out.push(h('details', { class: 'steps', open: els.openTools.has(id), ontoggle: toggle(id) },
+        h('summary', {},
+          h('div', { class: 'top' }, h('span', { class: 'ok' }, icon('check')), `Worked · ${steps.length} step${steps.length === 1 ? '' : 's'}`, h('span', { class: 'spacer' }), h('span', { class: 'chev' }, '▾')),
+          h('div', { class: 'chips' }, ...[...new Set(steps.map(stepChip))].slice(0, 6).map(c => h('span', {}, c)))),
+        h('div', { class: 'list' }, ...steps.map(toolRow))))
     }
+    if (running) out.push(h('div', { class: 'running' }, h('span', { class: 'spin' }), h('span', {}, toolLabel(running)[1].replace(/^Ran /, 'Running '))))
     steps = []
   }
   for (const c of a.chat) {
@@ -1453,7 +1453,7 @@ function renderChat(a) {
   }
   flush()
   if (a.draft?.text) out.push(h('div', { class: 'msg bot live' }, a.draft.text))
-  else if (a.thinking) out.push(h('div', { class: 'msg bot typing', 'aria-label': 'Working' }, h('span'), h('span'), h('span')))
+  else if (a.thinking && !out.at(-1)?.classList.contains('running')) out.push(h('div', { class: 'msg bot typing', 'aria-label': 'Working' }, h('span'), h('span'), h('span')))
   out.forEach((node, i) => { if (i >= els.seen) node.classList.add('enter') })
   els.seen = out.length
   if (!out.length) out.push(welcome(a))
@@ -1462,34 +1462,27 @@ function renderChat(a) {
   els.forceEnd = false
 }
 
-function renderTasks(a) {
+// Desktop jobs: what runs and waits ("Up next"), then what finished ("Done").
+function renderJobs(a) {
   const body = els.sideBody
   const tasks = [...a.tasks.values()].reverse()
-  const sig = JSON.stringify(['tasks', a.connected, a.queue, tasks.map(t => [t.id, t.state, t.steps.length, t.steps.filter(x => !x.ok).length, t.summary])])
+  const sig = JSON.stringify(['jobs', a.connected, a.queue, tasks.map(t => [t.id, t.state, t.steps.length, t.steps.filter(x => !x.ok).length, t.summary])])
   if (sig === els.sideSig) return
   els.sideSig = sig
+  const steps = t => h('details', { open: els.openSteps.has(t.id), ontoggle: ev => { if (ev.target.open) els.openSteps.add(t.id); else els.openSteps.delete(t.id) } },
+    h('summary', {}, `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}`),
+    h('ol', {}, ...t.steps.map(s => h('li', { class: s.ok ? '' : 'bad' }, s.line))))
+  const job = (t, tag, label) => h('div', { class: 'job' + (t.state === 'done' ? ' done' : '') },
+    h('span', { class: 'tag ' + tag }, label),
+    h('div', { class: 'title' }, t.title, t.summary ? h('div', { class: 'summary' }, t.summary) : null, t.steps.length ? steps(t) : null))
+  const active = tasks.filter(t => t.state === 'active')
+  const finished = tasks.filter(t => t.state !== 'active')
+  const next = [...active.map(t => job(t, 'active', 'Running')),
+    ...a.queue.map(q => h('div', { class: 'job' }, h('span', { class: 'tag queued' }, 'Queued'), h('div', { class: 'title' }, q.text),
+      h('button', { class: 'btn ghost icon sm', type: 'button', 'aria-label': 'Remove from queue', title: 'Remove', onclick: () => a.post('/queue/remove', { qid: q.qid }) }, icon('x'))))]
   const items = []
-  if (a.queue.length) {
-    items.push(h('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:6px' },
-      h('b', { class: 'small' }, `Waiting (${a.queue.length})`),
-      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => a.post('/queue/clear') }, 'Clear')))
-    for (const q of a.queue) {
-      items.push(h('div', { class: 'task' }, h('div', { class: 'task-head' },
-        h('span', { class: 'tag queued' }, 'Waiting'), h('span', { class: 'title' }, q.text),
-        h('button', { class: 'btn ghost icon sm', type: 'button', 'aria-label': 'Remove from queue', title: 'Remove', onclick: () => a.post('/queue/remove', { qid: q.qid }) }, icon('x')))))
-    }
-  }
-  for (const t of tasks) {
-    const time = t.state === 'active' ? 'Running' : dur(t.end - t.start)
-    const steps = h('details', { open: els.openSteps.has(t.id), ontoggle: ev => { if (ev.target.open) els.openSteps.add(t.id); else els.openSteps.delete(t.id) } },
-      h('summary', {}, `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}`),
-      h('ol', {}, ...t.steps.map(s => h('li', { class: s.ok ? '' : 'bad' }, s.line))))
-    items.push(h('div', { class: 'task' },
-      h('div', { class: 'task-head' }, h('span', { class: 'tag ' + t.state }, t.state === 'active' ? 'Running' : t.state === 'done' ? 'Done' : 'Stopped'), h('span', { class: 'title' }, t.title)),
-      h('div', { class: 'meta' }, time),
-      t.summary ? h('div', { class: 'summary' }, t.summary) : null,
-      t.steps.length ? steps : null))
-  }
+  if (next.length) items.push(h('h4', {}, 'Up next'), ...next)
+  if (finished.length) items.push(h('h4', {}, 'Done'), ...finished.map(t => job(t, t.state === 'done' ? 'done' : 'stopped', t.state === 'done' ? 'Done' : 'Stopped')))
   if (!items.length) items.push(h('div', { class: 'empty-note' }, a.connected ? 'Jobs on the desktop show here, like “open wikipedia.org and search for Shirdi”.' : 'Waiting for the agent to start…'))
   const keep = body.scrollTop
   body.replaceChildren(...items)
@@ -1508,13 +1501,14 @@ function renderActivity(a) {
 }
 
 function update() {
+  renderNav()
   if (view.name === 'agent') return updateAgent(), renderPip()
   $('mobileActions').replaceChildren()
   if (view.name === 'overview') {
     updateOverview()
     $('mobileTitle').textContent = 'All agents'
   } else {
-    $('mobileTitle').textContent = 'Freefall'
+    $('mobileTitle').textContent = 'freefall'
   }
   $('mobilePill').replaceChildren()
   renderPip()
@@ -1529,7 +1523,7 @@ async function refreshScreens() {
   for (const a of agents.values()) {
     if (!a.connected || shotBusy.has(a.id)) continue
     const focus = (view.name === 'agent' && view.id === a.id) || pip?.agent === a
-    const every = focus ? 0.8 : view.name === 'overview' ? 3 : 0
+    const every = focus ? 0.8 : view.name === 'overview' ? 3 : 6
     if (!every || (document.hidden && !focus) || (document.hidden && !pip)) continue
     if (nowSec() - (a.shotAt || 0) < every) continue
     shotBusy.add(a.id)
@@ -1642,7 +1636,7 @@ function drawPipCanvas() {
   const { ctx, canvas, agent } = pip
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  const img = view.id === agent.id ? els.img : null
+  const img = view.id === agent.id ? els.big?.img : null
   if (img?.complete && img.naturalWidth) ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
   const cap = agent.caption()
   const lines = [`${agent.recording ? '● REC · ' : ''}${agent.name} · ${agent.status().text}`, ...(cap ? [cap.task.slice(0, 70), cap.step.slice(0, 80)] : [])]
@@ -1657,7 +1651,7 @@ function drawPipCanvas() {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.1.0'
+const APP_VERSION = '1.2.0'
 let updateWorker = null
 
 function updateBanner(worker) {
