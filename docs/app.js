@@ -283,14 +283,20 @@ class Agent {
         if (!this.draft || this.draft.mid !== e.mid) this.draft = { mid: e.mid, text: '', spoken: 0 }
         this.draft.text += e.text
         // Speak each finished sentence while the rest is still coming.
-        const rest = this.draft.text.slice(this.draft.spoken)
-        const done = rest.match(/^[\s\S]*[.!?…](?=\s)/)
-        if (done && live && hears(this)) { speak(done[0]); this.draft.spoken += done[0].length }
+        if (live && hears(this)) {
+          let m
+          // A sentence at a time; a long one at a comma, so the first words play sooner.
+          const piece = t => t.match(/^[\s\S]*?[.!?…](?=\s)/) || (t.length > 90 && t.match(/^[\s\S]{25,90}[,;:](?=\s)/))
+          while ((m = piece(this.draft.text.slice(this.draft.spoken)))) {
+            speak(m[0], this)
+            this.draft.spoken += m[0].length
+          }
+        }
         break
       }
       case 'chat_reply': {
         const d = this.draft && this.draft.mid === e.mid ? this.draft : { spoken: 0 }
-        if (live && hears(this)) speak(e.text.slice(d.spoken))
+        if (live && hears(this)) speak(e.text.slice(d.spoken), this)
         this.chat.push({ role: 'assistant', text: e.text })
         this.draft = null
         break
@@ -328,24 +334,59 @@ function finished(agent, task) {
   }
 }
 
-// Replies of the agent on screen, or of the one you last spoke to, are read aloud.
+// Replies of the agent on screen, or of the one you last spoke to, are read aloud: with the
+// agent's own natural voice (Kokoro) when it has one ready, else with the browser's voice.
 function hears(agent) { return view.id === agent.id || voice.lastAgent === agent.id }
-function speak(text) {
+function speak(text, agent) {
   text = String(text || '').replace(/[*_`#>]/g, '').trim()
-  if (!settings.speak || !window.speechSynthesis || !text) return
-  const u = new SpeechSynthesisUtterance(text)
-  voice.speaking++
-  listenPause()
-  u.onend = u.onerror = () => {
-    voice.speaking = Math.max(0, voice.speaking - 1)
-    if (!voice.speaking) setTimeout(listenStart, 250)
-    voiceUi()
+  if (!settings.speak || !text) return
+  const a = agent || voiceAgent()
+  if (a?.voiceReady) {
+    const gen = voice.gen
+    // Fetched at once so the next sentence is ready when this one ends.
+    const clip = fetch(a.url('/voice/tts'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Freefall-Panel': '1' },
+      body: JSON.stringify({ text, voice: settings.voiceName || 'af_heart' }),
+    }).then(r => (r.ok ? r.blob() : null)).catch(() => null)
+    voice.queue.push({ clip, gen })
+    if (!voice.playing) playNext()
+  } else if (window.speechSynthesis) {
+    const u = new SpeechSynthesisUtterance(text)
+    voice.speaking++
+    browserListenPause()
+    u.onend = u.onerror = () => {
+      voice.speaking = Math.max(0, voice.speaking - 1)
+      if (!voice.speaking) setTimeout(listenStart, 250)
+      voiceUi()
+    }
+    speechSynthesis.speak(u)
   }
-  speechSynthesis.speak(u)
   voiceUi()
 }
-function speakFor(agent, text) { if (hears(agent)) speak(text) }
+async function playNext() {
+  const next = voice.queue.shift()
+  if (!next) { voice.playing = null; return voiceUi() }
+  voice.playing = 'loading'
+  const blob = await next.clip
+  if (next.gen !== voice.gen) return  // stopped meanwhile
+  if (!blob) return playNext()
+  const url = URL.createObjectURL(blob)
+  const audio = new Audio(url)
+  voice.playing = audio
+  audio.onended = audio.onerror = () => {
+    URL.revokeObjectURL(url)
+    if (voice.playing === audio) playNext()
+  }
+  audio.play().catch(() => { if (voice.playing === audio) playNext() })
+  voiceUi()
+}
+function speakFor(agent, text) { if (hears(agent)) speak(text, agent) }
 function stopSpeaking() {
+  voice.gen++
+  voice.queue = []
+  if (voice.playing?.pause) voice.playing.pause()
+  voice.playing = null
   if (window.speechSynthesis) speechSynthesis.cancel()
   voice.speaking = 0
   listenStart()
@@ -393,13 +434,22 @@ async function newAgent() {
     const attach = await pickSecrets(Array.isArray(secrets) ? secrets : secrets.secrets || [])
     if (!attach) return
     toast('Starting a new agent… it is ready in about a minute.')
-    const sb = await api('/v1/sandboxes', {
+    const create = size => api('/v1/sandboxes', {
       method: 'POST',
       body: JSON.stringify({
-        template: 'desktop', name: 'freefall', vcpu: 2, memory_mb: 4096, storage_mb: 10240, timeout: 7200, port: PANEL_PORT,
+        template: 'desktop', name: 'freefall', ...size, storage_mb: 15360, timeout: 7200, port: PANEL_PORT,
         setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
       }),
     })
+    // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent.
+    let sb
+    try {
+      sb = await create({ vcpu: 4, memory_mb: 8192 })
+    } catch (e) {
+      if (!/plan/i.test(e.message)) throw e
+      sb = await create({ vcpu: 2, memory_mb: 4096 })
+      toast('Your plan allows 2 vCPUs, so the voice will answer a little slower.')
+    }
     if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
     location.hash = 'agent=' + sb.id
   } catch (e) {
@@ -567,14 +617,184 @@ function rename(agent) {
 // ---------------------------------------------------------------- voice
 
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+const MIC = !!navigator.mediaDevices?.getUserMedia && 'AudioWorkletNode' in window
 let composer = null // {input, submit(text)} of the view on screen
-// Speaker mode: the microphone stays on while the app is open and pauses while
-// a reply is read aloud, so the agent never hears itself. Browsers only allow
-// it after one tap on the page.
-const voice = { want: settings.listen && !!Recognition, unlocked: false, rec: null, heard: '', timer: null, speaking: 0, interim: '', lastAgent: null, fails: 0 }
+// Speaker mode. When the agent's own speech service is ready (Whisper and Kokoro in its
+// sandbox) the microphone stays open with echo cancellation: the app hears when you start
+// and stop talking, Whisper writes it down, and replies play in a natural voice that you can
+// talk over. Until then, the browser's speech recognition and voice stand in.
+const voice = {
+  want: settings.listen && (MIC || !!Recognition), unlocked: false, phase: 'idle', gen: 0,
+  queue: [], playing: null, speaking: 0, lastAgent: null,
+  mic: null, rec: null, heard: '', interim: '', timer: null, fails: 0,
+}
+
+function voiceAgent() {
+  if (view.name === 'agent') return agents.get(view.id)
+  if (view.name === 'overview') {
+    const pick = els.target?.value
+    return pick && pick !== 'auto' ? agents.get(pick) : pickAgent()
+  }
+  return null
+}
 
 function listenStart() {
-  if (!voice.want || !voice.unlocked || voice.rec || voice.speaking || !composer) return voiceUi()
+  if (!voice.want || !voice.unlocked || !composer) return voiceUi()
+  if (voiceAgent()?.voiceReady && MIC) {
+    browserListenPause()
+    micStart()
+  } else {
+    micStop()
+    browserListenStart()
+  }
+  voiceUi()
+}
+
+function listenStopAll() {
+  micStop()
+  browserListenPause()
+  voiceUi()
+}
+
+function setListening(on) {
+  voice.want = on && (MIC || !!Recognition)
+  settings.listen = voice.want
+  saveSettings()
+  if (voice.want) { voice.unlocked = true; listenStart() } else listenStopAll()
+  toast(voice.want ? 'Listening. Just talk.' : 'Voice is off.')
+}
+
+// --- open microphone, the app's own speech detection, Whisper in the agent
+
+const TAP = 'class Tap extends AudioWorkletProcessor { process(i) { const c = i[0] && i[0][0]; if (c) this.port.postMessage(c.slice(0)); return true } } registerProcessor("tap", Tap)'
+const vad = { noise: 0.004, on: false, voiced: 0, quiet: 0, speech: 0, pre: [], cur: [], acc: [], accLen: 0 }
+
+async function micStart() {
+  if (voice.mic) return
+  voice.mic = 'starting'
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+    const ctx = new AudioContext()
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' })))
+    const node = new AudioWorkletNode(ctx, 'tap')
+    const mute = ctx.createGain()
+    mute.gain.value = 0
+    ctx.createMediaStreamSource(stream).connect(node).connect(mute).connect(ctx.destination)
+    node.port.onmessage = ev => hearChunk(ev.data, ctx.sampleRate)
+    if (voice.mic !== 'starting') { stream.getTracks().forEach(t => t.stop()); ctx.close(); return }
+    voice.mic = { stream, ctx }
+  } catch {
+    voice.mic = null
+    voice.want = false
+    toast('Allow the microphone for this site to use voice, then turn it on again.', true)
+  }
+  voiceUi()
+}
+
+function micStop() {
+  const m = voice.mic
+  voice.mic = null
+  if (m && m !== 'starting') { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close() }
+  Object.assign(vad, { on: false, voiced: 0, quiet: 0, speech: 0, pre: [], cur: [], acc: [], accLen: 0 })
+}
+
+function hearChunk(chunk, rate) {
+  vad.acc.push(chunk)
+  vad.accLen += chunk.length
+  const size = Math.round(rate * 0.02) // 20 ms frames
+  while (vad.accLen >= size) {
+    const frame = new Float32Array(size)
+    let filled = 0
+    while (filled < size) {
+      const head = vad.acc[0]
+      const take = Math.min(head.length, size - filled)
+      frame.set(head.subarray(0, take), filled)
+      filled += take
+      if (take === head.length) vad.acc.shift()
+      else vad.acc[0] = head.subarray(take)
+    }
+    vad.accLen -= size
+    hearFrame(frame, rate)
+  }
+}
+
+function hearFrame(f, rate) {
+  let sum = 0
+  for (const x of f) sum += x * x
+  const rms = Math.sqrt(sum / f.length)
+  const talking = !!voice.playing || voice.speaking > 0
+  if (!vad.on && rms < vad.noise * 2.5) vad.noise = vad.noise * 0.97 + rms * 0.03
+  // While a reply plays, only a clearly louder voice counts, so its echo does not.
+  const loud = rms > Math.max(0.008, vad.noise * 3) * (talking ? 3 : 1)
+  if (!vad.on) {
+    vad.pre.push(f)
+    if (vad.pre.length > 15) vad.pre.shift() // keep 300 ms from before you started
+    vad.voiced = loud ? vad.voiced + 20 : Math.max(0, vad.voiced - 20)
+    if (vad.voiced >= 160) {
+      Object.assign(vad, { on: true, cur: vad.pre, pre: [], quiet: 0, speech: vad.voiced })
+      if (talking) stopSpeaking() // you talked over it: stop and listen
+      voice.phase = 'hearing'
+      voiceUi()
+    }
+    return
+  }
+  vad.cur.push(f)
+  if (loud) { vad.quiet = 0; vad.speech += 20 } else vad.quiet += 20
+  if (vad.quiet >= 750 || vad.cur.length >= 1500) {
+    const frames = vad.cur
+    Object.assign(vad, { on: false, cur: [], voiced: 0 })
+    if (vad.speech >= 300) sendSpeech(frames, rate)
+    else { voice.phase = 'idle'; voiceUi() }
+  }
+}
+
+async function sendSpeech(frames, rate) {
+  const a = voiceAgent()
+  if (!a?.base) { voice.phase = 'idle'; return voiceUi() }
+  voice.phase = 'sending'
+  voice.lastAgent = a.id
+  voiceUi()
+  try {
+    const r = await fetch(a.url('/voice/turn'), {
+      method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Freefall-Panel': '1' }, body: wav16k(frames, rate),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) toast(j.error || 'Could not hear that. Try again.', true)
+    else if (j.action === 'stop') { stopSpeaking(); toast(`Stopped ${a.name}.`) }
+    else if (j.action === 'mute') setListening(false)
+  } catch {
+    toast(`${a.name} is not reachable right now.`, true)
+  }
+  voice.phase = 'idle'
+  voiceUi()
+}
+
+// 16 kHz mono 16-bit WAV, the size Whisper works at.
+function wav16k(frames, rate) {
+  const total = frames.reduce((n, f) => n + f.length, 0)
+  const src = new Float32Array(total)
+  let at = 0
+  for (const f of frames) { src.set(f, at); at += f.length }
+  const n = Math.floor(total * 16000 / rate)
+  const out = new DataView(new ArrayBuffer(44 + n * 2))
+  const str = (o, t) => [...t].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)))
+  str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ')
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true)
+  out.setUint32(24, 16000, true); out.setUint32(28, 32000, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true)
+  str(36, 'data'); out.setUint32(40, n * 2, true)
+  for (let i = 0; i < n; i++) {
+    const x = i * rate / 16000
+    const j = Math.floor(x)
+    const v = src[j] + ((src[j + 1] ?? src[j]) - src[j]) * (x - j)
+    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true)
+  }
+  return out.buffer
+}
+
+// --- the browser's own recognition, until the agent's speech service is ready
+
+function browserListenStart() {
+  if (!Recognition || voice.rec || voice.speaking) return
   const rec = new Recognition()
   rec.lang = navigator.language || 'en-US'
   rec.continuous = true
@@ -590,7 +810,6 @@ function listenStart() {
     voice.interim = (voice.heard + ' ' + interim).trim()
     if (composer) composer.input.value = voice.interim
     clearTimeout(voice.timer)
-    // Send once you pause, so one sentence said in pieces arrives whole.
     if (voice.heard && !interim.trim()) voice.timer = setTimeout(flushHeard, 900)
     voiceUi()
   }
@@ -603,19 +822,16 @@ function listenStart() {
   rec.onend = () => {
     if (voice.rec === rec) voice.rec = null
     if (voice.heard) flushHeard()
-    // Chrome ends recognition now and then; start again unless we paused on purpose.
-    if (voice.want && !voice.speaking) setTimeout(listenStart, voice.fails > 3 ? 3000 : 300)
+    if (voice.want && !voice.speaking && !voice.mic) setTimeout(listenStart, voice.fails > 3 ? 3000 : 300)
     voiceUi()
   }
   try { rec.start(); voice.rec = rec } catch { /* already starting */ }
-  voiceUi()
 }
 
-function listenPause() {
+function browserListenPause() {
   const rec = voice.rec
   voice.rec = null
   if (rec) rec.abort()
-  voiceUi()
 }
 
 function flushHeard() {
@@ -634,31 +850,26 @@ function flushHeard() {
   composer.submit(text)
 }
 
-function setListening(on) {
-  voice.want = on && !!Recognition
-  settings.listen = voice.want
-  saveSettings()
-  if (voice.want) { voice.unlocked = true; listenStart() } else listenPause()
-  toast(voice.want ? 'Listening. Just talk.' : 'Voice is off.')
-}
+// --- state shown on the voice buttons
 
 function voiceState() {
-  if (!Recognition) return { key: 'none', text: 'No voice in this browser' }
-  if (voice.speaking) return { key: 'speaking', text: 'Speaking · tap to stop' }
+  if (!MIC && !Recognition) return { key: 'none', text: 'No voice in this browser' }
+  if (voice.playing || voice.speaking) return { key: 'speaking', text: 'Speaking · tap to stop' }
   if (!voice.want) return { key: 'off', text: 'Voice off' }
   if (!voice.unlocked) return { key: 'wait', text: 'Tap to start voice' }
-  if (voice.interim) return { key: 'hearing', text: 'Hearing you…' }
-  return { key: 'on', text: voice.rec ? 'Listening' : 'Voice on' }
+  if (voice.phase === 'sending') return { key: 'hearing', text: 'Got it…' }
+  if (vad.on || voice.interim) return { key: 'hearing', text: 'Hearing you…' }
+  const natural = voice.mic && voice.mic !== 'starting'
+  return { key: 'on', text: natural ? 'Listening' : voice.rec ? 'Listening (basic voice)' : 'Voice on' }
 }
 
 function voiceButton() {
-  const b = h('button', { class: 'btn voice-btn', type: 'button', onclick: () => {
+  return h('button', { class: 'btn voice-btn', type: 'button', onclick: () => {
     const s = voiceState().key
     if (s === 'speaking') return stopSpeaking()
     if (s === 'wait') { voice.unlocked = true; return listenStart() }
     setListening(s === 'off')
   } })
-  return b
 }
 
 function voiceUi() {
@@ -666,13 +877,24 @@ function voiceUi() {
   for (const b of document.querySelectorAll('.voice-btn')) {
     b.className = 'btn voice-btn v-' + s.key
     b.disabled = s.key === 'none'
+    b.title = voice.mic && voice.mic !== 'starting' ? 'Natural voice: Whisper and Kokoro on the agent' : 'Browser voice (the agent is still setting up its own)'
     b.replaceChildren(icon(s.key === 'speaking' ? 'speaker' : 'mic'), h('span', { class: 'vlabel' }, s.text))
   }
   $('tapToTalk').hidden = !(voice.want && !voice.unlocked && settings.key)
   if (pip?.talk) pip.talk.textContent = s.text
 }
 
-// Chrome sometimes never reports the end of an utterance; do not leave the microphone paused.
+// Which agents have their own speech service up; it starts a minute or so after the agent.
+setInterval(async () => {
+  const a = voiceAgent()
+  if (!a?.base || document.hidden) return
+  try {
+    const j = await (await fetch(a.url('/voice/status'))).json()
+    if (!!j.ready !== !!a.voiceReady) { a.voiceReady = !!j.ready; listenStart() }
+  } catch { /* not up yet */ }
+}, 5000)
+
+// Chrome sometimes never reports the end of a browser utterance; do not stay paused.
 setInterval(() => {
   if (voice.speaking && window.speechSynthesis && !speechSynthesis.speaking && !speechSynthesis.pending) {
     voice.speaking = 0
@@ -781,8 +1003,10 @@ $('settingsBtn').onclick = () => {
   $('settingsWho').textContent = settings.key ? `Connected to ${apiBase()}. Your API key is stored in this browser only.` : 'Not connected.'
   $('setSpeak').checked = settings.speak
   $('setNotify').checked = settings.notify
+  $('setVoice').value = settings.voiceName || 'af_heart'
   $('dlgSettings').showModal()
 }
+$('setVoice').onchange = e => { settings.voiceName = e.target.value; saveSettings(); speak('This is how I sound.') }
 $('setSpeak').onchange = e => { settings.speak = e.target.checked; saveSettings() }
 $('setNotify').onchange = async e => {
   if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {

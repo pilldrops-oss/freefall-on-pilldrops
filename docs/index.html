@@ -311,6 +311,11 @@
   <h2>Settings</h2>
   <p class="small muted" id="settingsWho"></p>
   <div class="switch"><div><b>Speak replies</b><div class="small muted">Read finished tasks and messages aloud for the agent you are looking at.</div></div><input type="checkbox" id="setSpeak"></div>
+  <div class="switch"><div><b>Voice</b><div class="small muted">How your agents sound when they have their natural voice ready.</div></div>
+    <select id="setVoice" style="width:auto">
+      <option value="af_heart">Heart (US, warm)</option><option value="af_bella">Bella (US)</option><option value="am_michael">Michael (US)</option>
+      <option value="bf_emma">Emma (British)</option><option value="bm_george">George (British)</option>
+    </select></div>
   <div class="switch"><div><b>Notifications</b><div class="small muted">Tell me when a task finishes or stops while I look elsewhere.</div></div><input type="checkbox" id="setNotify"></div>
   <div class="actions"><button class="btn danger" type="button" id="signOut">Forget API key</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>
 </dialog>

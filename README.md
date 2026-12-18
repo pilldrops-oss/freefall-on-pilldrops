@@ -15,7 +15,7 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 **https://pilldrops-oss.github.io/freefall-on-pilldrops/** is an installable app (phone or laptop: "Install app" / "Add to Home Screen") for all your agents:
 
-- **Talk to it like an assistant**: speaker mode is on by default. The app listens all the time, the agent answers out loud, and it pauses listening while it speaks. Say "stop" to stop it, "stop listening" to turn voice off. Typing works too.
+- **Talk to it like an assistant**: speaker mode is on by default. The microphone stays open (with echo cancellation), the agent transcribes you with Whisper and answers in a natural Kokoro voice, both running inside the agent with no extra key. Talk over it to interrupt. Replies are short: what it is doing, the result, or what it needs. Say "stop" to stop it, "stop listening" to turn voice off. Until the voice is ready (about a minute after a new agent starts), the browser's voice stands in.
 - **It decides how to do each job**: a Claude assistant in each agent runs commands in its sandbox (files, code, tests, installs, git, the GitHub CLI), hands graphical work to Freefall on the desktop, and looks at the screen when you ask about it.
 - **GitHub and other keys**: **New agent** asks which keys from your PillDrops vault to attach (GitHub tokens are ticked by default). With a GitHub token it can clone your repositories, change code, push and open pull requests, without asking first, and it tells you what it did.
 - **Many agents at once**: **All agents** shows every agent's live screen, status and current step side by side. Give a task to one agent, or to "any free agent" and the idlest one takes it.
@@ -77,6 +77,7 @@ This setup runs Freefall unattended: no one is there to answer its safety questi
 - downloads Freefall v0.3.0 (checksum-pinned) and runs its brain inside the sandbox, reachable only from inside it
 - downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds two flags and one command: `--unattended` (the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen), `--interactive` (one open session: each line on stdin is a request, queued while a task runs, and events print as JSON lines), and `open` in drive mode (a site opens in `$BROWSER`, anything else starts as a program)
 - starts the control panel ([`panel/`](panel/)) on port 8080: a small server on Freefall's own Python that keeps one `--interactive` client running, relays requests and events, records the screen, and runs the chat ([`panel/chat.py`](panel/chat.py)): Claude Sonnet 5.5 with a shell tool, a desktop tool (Freefall) and a screenshot tool
+- builds the speech service ([`panel/voice-setup.sh`](panel/voice-setup.sh), [`panel/voice.py`](panel/voice.py)) in the background: faster-whisper `base.en` and Kokoro, pinned and checksum-checked, on 127.0.0.1 behind the panel
 - installs ffmpeg and the GitHub CLI in the background; an attached `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_PERSONAL_ACCESS_TOKEN` or `GIT_TOKEN` is used for git and gh
 
 [`scripts/build-client.sh`](scripts/build-client.sh) rebuilds that client from source on Debian 12.

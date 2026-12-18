@@ -18,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +35,10 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 SCREEN_SIZE = os.environ.get("SCREEN_SIZE", "1920x1080")
 HISTORY = 400
 BRAIN = ("127.0.0.1", 8765)
+VOICE = "http://127.0.0.1:8770"  # voice.py: Whisper and Kokoro, once voice-setup.sh has built them
+MAX_AUDIO = 20 * 1024 * 1024
+STOP_WORDS = re.compile(r"^(stop|stop it|stop that|cancel|be quiet|quiet|shut up|stop everything)[.!]?$", re.I)
+MUTE_WORDS = re.compile(r"^(stop listening|mute|mute yourself|go to sleep)[.!]?$", re.I)
 DISPLAY_ENV = {"DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus-session"}
 
 
@@ -330,6 +336,19 @@ def take_screen():
 
 
 chat = Chat(lambda event, remember=False: session.publish(event, remember), session, take_screen)
+
+
+def voice_call(path, body=None, ctype="application/json", timeout=60):
+    """(status, bytes, content type) from the voice service; 503 while it is not running."""
+    req = urllib.request.Request(VOICE + path, data=body, method="POST" if body is not None else "GET",
+                                 headers={"Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "application/octet-stream")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), "application/json"
+    except OSError:
+        return 503, b'{"ready": false, "error": "voice is still getting ready"}', "application/json"
 session.on_task_end = chat.desktop_ended
 
 
@@ -369,6 +388,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, take_screen(), "image/jpeg")
             except OSError:
                 self.reply_json(503, {"error": "no screenshot yet"})
+        elif path == "/voice/status":
+            code, body, ctype = voice_call("/status", timeout=3)
+            self.reply(200, body if code == 200 else b'{"ready": false}', "application/json")
         elif path == "/events":
             self.events()
         elif path == "/recordings":
@@ -390,6 +412,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         with open(path, "rb") as f:
             shutil.copyfileobj(f, self.wfile)
+
+    def voice_turn(self, audio):
+        """One spoken message: Whisper writes it down, then it goes to the chat, or stops it."""
+        code, out, _ = voice_call("/stt", audio, "application/octet-stream", timeout=90)
+        if code != 200:
+            self.reply(code, out)
+            return
+        text = " ".join(json.loads(out).get("text", "").split())
+        if not text:
+            self.reply_json(200, {"text": "", "action": "none"})
+            return
+        if MUTE_WORDS.match(text):
+            self.reply_json(200, {"text": text, "action": "mute"})
+            return
+        if STOP_WORDS.match(text):
+            chat.stop()
+            session.stop_active()
+            self.reply_json(200, {"text": text, "action": "stop"})
+            return
+        chat.say(text)
+        self.reply_json(200, {"text": text, "action": "chat"})
 
     def events(self):
         self.send_response(200)
@@ -426,12 +469,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Freefall-Panel") != "1":
             self.reply_json(403, {"error": "missing X-Freefall-Panel header"})
             return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_AUDIO:
+            self.reply_json(413, {"error": "too large"})
+            return
+        raw = self.rfile.read(length)
+        path = self.path.split("?")[0]
+        if path == "/voice/turn":
+            self.voice_turn(raw)
+            return
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            body = json.loads(raw or b"{}")
         except ValueError:
             self.reply_json(400, {"error": "body must be JSON"})
             return
-        path = self.path.split("?")[0]
+        if path == "/voice/tts":
+            code, audio, ctype = voice_call("/tts", json.dumps(body).encode())
+            self.reply(code, audio, ctype)
+            return
         if path == "/request":
             text = " ".join(str(body.get("text", "")).split())
             if not text:

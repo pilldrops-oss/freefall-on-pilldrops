@@ -48,6 +48,8 @@ if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
 fi
 # The recorder (ffmpeg) and the GitHub CLI install in the background so the panel is up sooner.
 { command -v ffmpeg && command -v gh; } >/dev/null || setsid -f sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg fonts-dejavu-core gh >/tmp/tools-install.log 2>&1'
+# Local speech (Whisper and a natural voice) builds and starts in the background.
+pgrep -f "bin/python voice.py" >/dev/null || setsid -f bash panel/voice-setup.sh >/tmp/voice.log 2>&1
 # The control panel on port 8080 (the Preview tab): voice, tasks and status in the browser.
 setsid -f /opt/freefall/squashfs-root/python/bin/python3 -I panel/panel.py >/tmp/panel.log 2>&1
 echo "Freefall is ready. Open the Preview tab for the control panel, or run in the Terminal tab: ff \"search the web for PillDrops\""
