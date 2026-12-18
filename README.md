@@ -13,7 +13,7 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 ## Freefall Control app
 
-**https://pilldrops-oss.github.io/freefall-on-pilldrops/** is an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
+**https://freefall.pilldrops.com** is an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
 
 - **Chat first, voice always on**: agents are cards with a live thumbnail on the left; the conversation is in the middle, with each run of steps folded into one "Worked · N steps" card; a floating voice bar at the bottom shows the orb, a waveform, and what it hears, says or is doing (Type and Mute buttons beside it). The live screen and the desktop jobs (up next and done) sit on the right; on a phone the screen is a mini player over the chat.
 - **Talk to it like an assistant**: speaker mode is on by default. The microphone stays open (with echo cancellation), the agent transcribes you with Whisper and answers in a natural Kokoro voice, both running inside the agent with no extra key. Talk over it to interrupt. Replies are short: what it is doing, the result, or what it needs. Say "stop" to stop it, "stop listening" to turn voice off. Until the voice is ready (about a minute after a new agent starts), the browser's voice stands in.
