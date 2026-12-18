@@ -663,7 +663,6 @@ function setListening(on) {
   settings.listen = voice.want
   saveSettings()
   if (voice.want) { voice.unlocked = true; listenStart() } else listenStopAll()
-  toast(voice.want ? 'Listening. Just talk.' : 'Voice is off.')
 }
 
 // --- open microphone, the app's own speech detection, Whisper in the agent
@@ -868,41 +867,55 @@ function voiceState() {
   return { key: 'on', text: 'Listening', hint: natural ? 'Listening. Just talk, or type. Say “stop” to stop it.' : 'Listening with the basic voice until the agent’s natural voice is ready.' }
 }
 
-function voiceToggle() {
-  const s = voiceState().key
-  if (s === 'speaking') return stopSpeaking()
-  if (s === 'wait') return unlockVoice()
-  setListening(s === 'off')
-}
-
-function voiceButton() {
-  return h('button', { class: 'orb voice-btn', type: 'button', onclick: voiceToggle })
+// One state for the bar, from the agent first and the microphone second.
+function barState(a) {
+  const v = voiceState()
+  const listening = voice.want && voice.unlocked && v.key !== 'none'
+  if (v.key === 'speaking') return { kind: 'speaking', label: 'Speaking', line: voice.saying ? '“' + voice.saying + '”' : '', stop: true }
+  if (v.key === 'hearing') return { kind: 'hearing', label: 'Hearing you', line: voice.interim ? '“' + voice.interim + '”' : '…' }
+  if (a && (a.thinking || a.active)) {
+    const results = new Set(a.chat.filter(c => c.role === 'tool_result').map(c => c.tid))
+    const lastTalk = a.chat.map(c => c.role).lastIndexOf('user')
+    const steps = a.chat.slice(lastTalk + 1).filter(c => c.role === 'tool')
+    const running = steps.find(c => !results.has(c.tid))
+    const t = a.activeTask()
+    if (running) return { kind: 'working', label: `Working · step ${steps.length}`, line: toolLabel(running)[1].replace(/^Ran /, ''), mono: running.name === 'shell', stop: true }
+    if (t) return { kind: 'working', label: `Working · step ${t.steps.length || 1}`, line: 'Desktop: ' + (t.steps.at(-1)?.line || t.title), stop: true }
+    const said = [...a.chat].reverse().find(c => c.role === 'user')
+    return { kind: 'working', thinking: true, label: 'Thinking', line: said ? said.text : '', stop: true }
+  }
+  const last = a?.chat.at(-1)
+  if (last?.role === 'assistant' && /\?\s*$/.test(last.text)) return { kind: 'needs', label: 'Needs your answer', line: last.text }
+  if (v.key === 'none') return { kind: 'ready', label: 'Ready', line: 'Type a message. Voice needs Chrome, Edge or Safari.' }
+  if (voice.want && !voice.unlocked) return { kind: 'wait', label: 'Voice is ready', line: 'One tap and you can just talk.' }
+  if (!listening) return { kind: 'ready', label: 'Ready', line: 'Type a message, or turn the mic on to talk.' }
+  const natural = voice.mic && voice.mic !== 'starting'
+  return { kind: 'listening', label: 'Listening', line: natural ? 'Just talk. Say “stop” any time.' : 'Just talk. (Basic voice until the natural one is ready.)' }
 }
 
 function voiceUi() {
   const s = voiceState()
-  const a = voiceAgent()
-  const busy = a?.thinking || a?.active
-  // While it works and you are not talking, the bar shows its current step.
-  const key = busy && (s.key === 'on' || s.key === 'off') ? 'thinking' : s.key
-  for (const b of document.querySelectorAll('.voice-btn')) {
-    if (b.dataset.v !== key) b.replaceChildren(icon(key === 'speaking' ? 'speaker' : s.key === 'off' || key === 'none' ? 'mic-off' : 'mic'))
-    b.dataset.v = key
-    b.disabled = key === 'none'
-    b.title = s.text
-    b.setAttribute('aria-label', s.text)
-  }
-  for (const bar of document.querySelectorAll('.vbar')) bar.dataset.v = key
-  const label = key === 'thinking' ? (s.key === 'off' ? 'Working · voice off' : 'Working') : s.text
-  const line = voice.interim ? '“' + voice.interim + '”'
-    : s.key === 'speaking' && voice.saying ? voice.saying
-    : busy && a ? nowLine(a) || 'Working on it…'
-    : s.hint
-  for (const t of document.querySelectorAll('.voice-label')) if (t.textContent !== label) t.textContent = label
-  for (const t of document.querySelectorAll('.voice-line')) if (t.textContent !== line) t.textContent = line
-  for (const m of document.querySelectorAll('.voice-mute')) {
-    const want = voice.want ? 'Mute' : 'Unmute'
-    if (m.dataset.w !== want) { m.dataset.w = want; m.replaceChildren(icon(voice.want ? 'mic-off' : 'mic'), h('span', { class: 'lbl' }, want)) }
+  const st = barState(voiceAgent())
+  const mic = s.key === 'none' ? 'none' : !voice.want ? 'off' : !voice.unlocked ? 'start' : 'on'
+  for (const bar of document.querySelectorAll('.vbar')) {
+    bar.dataset.v = st.kind
+    bar.classList.toggle('think', !!st.thinking)
+    const label = bar.querySelector('.vlabel')
+    const line = bar.querySelector('.vline')
+    if (label.textContent !== st.label) label.textContent = st.label
+    if (line.textContent !== st.line) line.textContent = st.line
+    line.classList.toggle('mono', !!st.mono)
+    bar.querySelector('.vstop').hidden = !st.stop
+    bar.querySelector('.vtype-btn').hidden = !!st.stop
+    const m = bar.querySelector('.mic')
+    if (m.dataset.m !== mic) {
+      m.dataset.m = mic
+      m.hidden = mic === 'none'
+      m.title = mic === 'on' ? 'Your mic is on. Tap to turn it off.' : mic === 'off' ? 'Your mic is off. Tap to turn it on.' : 'Start talking'
+      m.replaceChildren(...(mic === 'on' ? [icon('mic'), h('span', { class: 'lbl' }, 'Mic on'), h('span', { class: 'lv' }, h('i'), h('i'), h('i'))]
+        : mic === 'off' ? [icon('mic-off'), h('span', { class: 'lbl' }, 'Mic off')]
+        : [icon('mic'), h('span', { class: 'lbl' }, 'Start talking')]))
+    }
   }
   $('tapToTalk').hidden = !(voice.want && !voice.unlocked && settings.key)
   if (pip?.talk) pip.talk.textContent = s.text
@@ -1170,7 +1183,8 @@ function emptyView() {
     h('p', { class: 'small' }, h('a', { href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'How it works'))))
 }
 
-// The floating voice bar: the orb, a waveform, what it hears or says, and Type / Mute.
+// The floating voice bar. Left is only ever the agent: orb colour, one word and one line on what
+// it is doing. Right is only ever your mic: its own switch, on (green) or off (grey).
 // Type swaps the middle for a text box; Escape or an empty box swaps it back.
 function vbarBox(input, send, ...extra) {
   let bar
@@ -1179,12 +1193,22 @@ function vbarBox(input, send, ...extra) {
   input.addEventListener('keydown', ev => { if (ev.key === 'Escape') { input.value = ''; bar.classList.remove('typing') } })
   input.addEventListener('blur', () => setTimeout(() => { if (!input.value && document.activeElement?.closest('.vbar') !== bar) bar.classList.remove('typing') }, 150))
   bar = h('div', { class: 'vbar' },
-    voiceButton(),
+    h('button', { class: 'orb voice-btn', type: 'button', 'aria-label': 'Voice', onclick: () => {
+      if (voice.playing || voice.speaking) stopSpeaking()
+      else if (voice.want && !voice.unlocked) unlockVoice()
+    } }),
     h('div', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'), h('i')),
-    h('div', { class: 'vtext' }, h('div', { class: 'vlabel voice-label' }), h('div', { class: 'vline voice-line' })),
+    h('div', { class: 'vtext' }, h('div', { class: 'vlabel' }), h('div', { class: 'vline' })),
     form,
-    h('button', { class: 'vbtn', type: 'button', onclick: () => (bar.classList.contains('typing') ? bar.classList.remove('typing') : openTyping(bar)) }, icon('keyboard'), h('span', { class: 'lbl' }, 'Type')),
-    h('button', { class: 'vbtn voice-mute', type: 'button', onclick: () => setListening(!voice.want) }))
+    h('button', { class: 'vbtn vtype-btn', type: 'button', title: 'Type a message', onclick: () => (bar.classList.contains('typing') ? bar.classList.remove('typing') : openTyping(bar)) }, icon('keyboard'), h('span', { class: 'lbl' }, 'Type')),
+    h('button', { class: 'vbtn vstop', type: 'button', onclick: () => {
+      if (voice.playing || voice.speaking) return stopSpeaking()
+      stopTask(voiceAgent())
+    } }, icon('stop'), h('span', { class: 'lbl' }, 'Stop')),
+    h('button', { class: 'vbtn mic voice-btn', type: 'button', onclick: () => {
+      if (voice.want && !voice.unlocked) return unlockVoice()
+      setListening(!voice.want)
+    } }))
   return bar
 }
 function openTyping(bar) {
@@ -1651,7 +1675,7 @@ function drawPipCanvas() {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.2.0'
+const APP_VERSION = '1.2.1'
 let updateWorker = null
 
 function updateBanner(worker) {
