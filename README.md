@@ -85,3 +85,13 @@ This setup runs Freefall unattended: no one is there to answer its safety questi
 ## License
 
 MIT for this repo. Freefall is MIT licensed by the Freefall contributors; its license is in [`patches/FREEFALL-LICENSE`](patches/FREEFALL-LICENSE) and ships with the client.
+
+## MCP server
+
+`mcp/freefall_mcp.py` lets Claude Code, Claude Desktop or any MCP client drive an agent. It needs only Python 3 and talks to the agent's panel address.
+
+```sh
+claude mcp add freefall -e FREEFALL_URL=https://<your-sandbox-address> -e FREEFALL_TOKEN=<access token> -- python3 /path/to/mcp/freefall_mcp.py
+```
+
+Tools: `freefall_run_task`, `freefall_status`, `freefall_wait`, `freefall_stop`, `freefall_screenshot` (change-gated: it says so instead of resending an unchanged picture), `freefall_ask` (the shell, git and GitHub assistant) and `freefall_record`. Inside the sandbox, leave `FREEFALL_URL` unset to use `http://127.0.0.1:8080`.
