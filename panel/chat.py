@@ -92,10 +92,12 @@ How to work:
 class Chat:
     """One conversation, one turn at a time; what arrives meanwhile waits in order."""
 
-    def __init__(self, publish, desktop, take_screen):
+    def __init__(self, publish, desktop, take_screen, screen_id=None):
         self.publish = publish  # (event, remember=False): only errors are kept in the panel's history
         self.desktop = desktop
         self.take_screen = take_screen
+        self.screen_id = screen_id or (lambda: None)
+        self.last_look = (None, 0.0)  # (frame id, time) of the screenshot last sent to the model
         self.messages = self.load()
         self.inbox = queue.Queue()
         self.cancel = threading.Event()
@@ -266,9 +268,17 @@ class Chat:
                 ok, content = True, "Queued behind the current desktop task." if queued else "Started on the desktop."
                 out = content
             elif name == "look_at_screen":
-                data = base64.b64encode(self.take_screen()).decode()
-                ok, out = True, "screenshot"
-                content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]
+                shot = self.take_screen()
+                fid = self.screen_id()
+                if fid is not None and fid == self.last_look[0] and time.time() - self.last_look[1] < 90:
+                    # Change-gated: same picture as the screenshot already in the conversation.
+                    ok = True
+                    out = content = "The screen has not changed since the last screenshot."
+                else:
+                    self.last_look = (fid, time.time())
+                    data = base64.b64encode(shot).decode()
+                    ok, out = True, "screenshot"
+                    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]
             elif name == "stop_computer_task":
                 ok = self.desktop.stop_active()
                 out = content = "Stopped the desktop task." if ok else "No desktop task was running."

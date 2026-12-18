@@ -25,7 +25,7 @@ if [ ! -x /usr/local/bin/freefall-linux ]; then
   # The desktop's apps read the screen to Freefall through the accessibility bus.
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
-  apt-get install -y -q at-spi2-core libatk-adaptor dbus dbus-x11 mousepad
+  apt-get install -y -q at-spi2-core libatk-adaptor dbus dbus-x11 mousepad python3-pil
   mkdir -p /opt/freefall
   fetch /opt/freefall/Freefall.AppImage "$APPIMAGE_URL" "$APPIMAGE_SHA256"
   chmod +x /opt/freefall/Freefall.AppImage

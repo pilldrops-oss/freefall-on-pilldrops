@@ -1348,8 +1348,13 @@ async function refreshScreens() {
     if (nowSec() - (a.shotAt || 0) < every) continue
     shotBusy.add(a.id)
     a.shotAt = nowSec()
-    fetch(a.url('/screen.jpg', '&t=' + Date.now()))
-      .then(r => (r.ok ? r.blob() : null))
+    // Change-gated: the agent answers 204 when the desktop looks the same as the frame we hold.
+    fetch(a.url('/screen.jpg', '&t=' + Date.now() + (a.screen && a.frame ? '&have=' + a.frame : '')))
+      .then(r => {
+        if (r.status !== 200) return null
+        a.frame = r.headers.get('X-Frame')
+        return r.blob()
+      })
       .then(blob => {
         if (!blob || a.closed) return
         const old = a.screen

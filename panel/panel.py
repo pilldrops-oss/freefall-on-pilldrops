@@ -323,19 +323,55 @@ recorder = Recorder()
 chat = None  # made below, once take_screen exists
 screen_lock = threading.Lock()
 screen_taken = 0.0
+screen_id = 0      # bumps only when the picture really changed
+screen_sig = None  # tiny grayscale thumbnail of the last accepted frame
+SIG_SIZE = (64, 36)
+MEAN_DELTA = 1.2   # average brightness change (0-255) that counts as a change
+SPOT_DELTA = 48    # or one thumbnail cell changing this much (a dialog, a button)
+
+
+def screen_signature(path):
+    """Thumbnail of the screenshot, or None when Pillow is missing (then every capture counts as changed)."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return list(im.convert("L").resize(SIG_SIZE).getdata())
+    except Exception:
+        return None
+
+
+def screen_changed(old, new):
+    if old is None or new is None or len(old) != len(new):
+        return True
+    diffs = [abs(a - b) for a, b in zip(old, new)]
+    return sum(diffs) / len(diffs) > MEAN_DELTA or max(diffs) > SPOT_DELTA
 
 
 def take_screen():
-    global screen_taken
+    """The current screenshot. Change-gated: a capture that looks the same as the last one
+    (a blinking cursor, a clock) keeps the old frame and its id, so viewers can skip it."""
+    return grab_screen()[1]
+
+
+def grab_screen():
+    """(frame id, jpeg bytes)."""
+    global screen_taken, screen_id, screen_sig
     with screen_lock:
         if time.monotonic() - screen_taken > 0.5:
-            subprocess.run(["scrot", "-o", "-q", "55", SCREEN], env=dict(os.environ, **DISPLAY_ENV), check=False)
+            fresh = SCREEN + ".new"
+            subprocess.run(["scrot", "-o", "-q", "55", fresh], env=dict(os.environ, **DISPLAY_ENV), check=False)
             screen_taken = time.monotonic()
+            if os.path.exists(fresh):
+                sig = screen_signature(fresh)
+                if screen_id == 0 or screen_changed(screen_sig, sig):
+                    os.replace(fresh, SCREEN)
+                    screen_sig = sig
+                    screen_id += 1
         with open(SCREEN, "rb") as f:
-            return f.read()
+            return screen_id, f.read()
 
 
-chat = Chat(lambda event, remember=False: session.publish(event, remember), session, take_screen)
+chat = Chat(lambda event, remember=False: session.publish(event, remember), session, take_screen, lambda: screen_id)
 
 
 def voice_call(path, body=None, ctype="application/json", timeout=60):
@@ -358,6 +394,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "X-Frame")
         super().end_headers()
 
     def reply(self, code, body=b"", ctype="application/json"):
@@ -385,7 +422,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, f.read(), "text/html; charset=utf-8")
         elif path == "/screen.jpg":
             try:
-                self.reply(200, take_screen(), "image/jpeg")
+                frame, jpeg = grab_screen()
+                if self.path.partition("have=")[2].split("&")[0] == str(frame):
+                    # Same picture the viewer already has: nothing to send.
+                    self.send_response(204)
+                    self.send_header("X-Frame", str(frame))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(jpeg)))
+                    self.send_header("X-Frame", str(frame))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(jpeg)
             except OSError:
                 self.reply_json(503, {"error": "no screenshot yet"})
         elif path == "/voice/status":
