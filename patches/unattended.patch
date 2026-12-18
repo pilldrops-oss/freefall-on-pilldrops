@@ -1,34 +1,39 @@
 diff --git a/clients/core/src/runner.rs b/clients/core/src/runner.rs
-index 5eabc9e..d3854ea 100644
+index 5eabc9e..941d2a9 100644
 --- a/clients/core/src/runner.rs
 +++ b/clients/core/src/runner.rs
-@@ -33,6 +33,9 @@ pub struct Args {
+@@ -33,6 +33,12 @@ pub struct Args {
      /// Accept the recipients the run names without being asked (real runs
      /// ask in the terminal before the first frame).
      pub yes: bool,
 +    /// No human is watching (an isolated sandbox): allow drive mode and
 +    /// approve confirmations. Deny rules still apply in the brain.
 +    pub unattended: bool,
++    /// Keep the session open: every stdin line is a new request, and events
++    /// print as JSON lines while the tasks run.
++    pub interactive: bool,
  }
  
  pub fn parse_args(args: &[String]) -> Result<Args, String> {
-@@ -44,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
+@@ -44,6 +50,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
          fake: false,
          seconds: 30,
          yes: false,
 +        unattended: false,
++        interactive: false,
      };
      let mut it = args.iter();
      while let Some(flag) = it.next() {
-@@ -56,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
+@@ -56,6 +64,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
              "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
              "--fake" => a.fake = true,
              "--yes" => a.yes = true,
 +            "--unattended" => a.unattended = true,
++            "--interactive" => a.interactive = true,
              "--help" | "-h" => return Err(USAGE.into()),
              other => return Err(format!("unknown argument {other}\n{USAGE}")),
          }
-@@ -68,7 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
+@@ -68,7 +78,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
      // (Client::poll_user before every command); drive points and keys
      // refused outside the target in Private mode (keys::require_on_target).
      // All are built and tested with fakes; none has run on Windows yet.
@@ -37,16 +42,16 @@ index 5eabc9e..d3854ea 100644
          return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
      }
      // Background acts only on a bound app, and only --private binds one: a full
-@@ -82,7 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
+@@ -82,7 +92,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
      Ok(a)
  }
  
 -pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
-+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--unattended]";
++pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--unattended] [--interactive]";
  
  /// The fake app instance `--private` binds to in fake runs.
  pub const FAKE_TARGET: TargetBinding = TargetBinding {
-@@ -215,6 +220,10 @@ pub fn run_with_output(
+@@ -215,6 +225,10 @@ pub fn run_with_output(
      cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
      let verified = cfg.owner_token.is_some();
      cfg.mode = a.mode;
@@ -57,25 +62,242 @@ index 5eabc9e..d3854ea 100644
      if let Some(name) = &a.private {
          // Select once. Capture still checks the bound instance on every frame.
          let display = if cfg.platform.as_deref() == Some("windows") {
-@@ -759,6 +768,9 @@ mod tests {
+@@ -248,10 +262,10 @@ pub fn run_with_output(
+     // Start menu check) only checks the connection and sends no frame. The
+     // binaries give such a run the fake backends, so no screen backend (on
+     // Wayland, the screen-share dialog) is even opened.
+-    let Some(text) = &a.text else {
++    if a.text.is_none() && !a.interactive {
+         output(NO_SCREEN_SENT.into());
+         return Ok(());
+-    };
++    }
+     // Real runs: the user accepts the recipients before the first frame.
+     if let Some(gate) = &mut hooks.consent {
+         // A brain on another machine receives the screen itself.
+@@ -268,6 +282,18 @@ pub fn run_with_output(
+         // no trace: the run exited 0 with nothing on screen (#793).
+         output("first capture sent no frame".into());
+     }
++    if a.interactive {
++        let (tx, lines) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            for line in std::io::stdin().lines().map_while(Result::ok) {
++                if tx.send(line).is_err() {
++                    break;
++                }
++            }
++        });
++        return interactive(&mut c, a.text.as_deref(), lines, output);
++    }
++    let Some(text) = &a.text else { return Ok(()) };
+     c.send_text(text)?;
+     let start = Instant::now();
+     let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+@@ -370,6 +396,95 @@ fn wait_for_task<T: Transport>(
+     Err(TASK_TIMEOUT.into())
+ }
+ 
++/// One open session for a person giving requests as they think of them.
++/// Every line is a request (`/stop ID` dismisses that task). The brain runs
++/// one task at a time and refuses text while busy, so requests that arrive
++/// meanwhile wait here, in order. Brain events and command results print as
++/// JSON lines as they arrive. It ends when the lines end or the brain closes
++/// the session.
++fn interactive<T: Transport>(
++    c: &mut Client<T>,
++    first: Option<&str>,
++    lines: std::sync::mpsc::Receiver<String>,
++    mut output: impl FnMut(String),
++) -> Result<(), String> {
++    use serde_json::json;
++    use std::collections::VecDeque;
++    use std::sync::mpsc::TryRecvError;
++
++    let mut waiting: VecDeque<String> = first.map(String::from).into_iter().collect();
++    let mut busy = false;
++    let mut printed = 0;
++    let mut last_frame = Instant::now();
++    loop {
++        match lines.try_recv() {
++            Ok(line) => {
++                let line = line.trim();
++                if let Some(id) = line.strip_prefix("/stop ") {
++                    match id.trim().parse::<u64>() {
++                        Ok(id) => {
++                            c.send_task(crate::protocol::ev::TASK_DISMISS, id)?;
++                            output(json!({"type": "stop", "id": id}).to_string());
++                        }
++                        Err(_) => output(json!({"type": "error", "message": format!("/stop needs a task id, got {id:?}")}).to_string()),
++                    }
++                } else if !line.is_empty() {
++                    if busy {
++                        output(json!({"type": "queued", "text": line}).to_string());
++                    }
++                    waiting.push_back(line.to_string());
++                }
++            }
++            Err(TryRecvError::Disconnected) => return Ok(()),
++            Err(TryRecvError::Empty) => {}
++        }
++        if !busy && let Some(text) = waiting.pop_front() {
++            // The brain plans from the latest frame, so send one with the request.
++            c.capture_once()?;
++            c.send_text(&text)?;
++            busy = true;
++            output(json!({"type": "request", "text": text}).to_string());
++        }
++        c.poll_user()?;
++        match c.pump(Duration::from_millis(100))? {
++            Some(BrainEvent::TaskUpdated(t)) => {
++                output(json!({"type": "task", "id": t.task_id, "state": t.state, "title": t.title}).to_string())
++            }
++            Some(BrainEvent::Label(l)) => {
++                // Listening (task over) or Paused (stopped): the brain takes text again.
++                if matches!(l.label.as_str(), "Listening" | "Paused") {
++                    busy = false;
++                }
++                output(json!({"type": "label", "label": l.label, "detail": l.detail}).to_string())
++            }
++            Some(BrainEvent::Say(s)) => output(json!({"type": "say", "text": s.text}).to_string()),
++            Some(BrainEvent::Commands(cmds)) => {
++                for cmd in &cmds.cmds {
++                    output(json!({"type": "command", "cmd_id": cmd.cmd_id, "line": cmd.line}).to_string());
++                }
++            }
++            Some(BrainEvent::Error(e)) => {
++                if REFUSED_REQUEST.contains(&e.code.as_str()) {
++                    busy = false; // refused before any task started
++                }
++                output(json!({"type": "error", "code": e.code, "message": e.message}).to_string())
++            }
++            _ => {}
++        }
++        for r in &c.results[printed..] {
++            output(json!({"type": "result", "cmd_id": r.cmd_id, "ok": r.ok, "error": r.error}).to_string());
++        }
++        printed = c.results.len();
++        for line in c.log.drain(..) {
++            output(json!({"type": "log", "text": line}).to_string());
++        }
++        if last_frame.elapsed() >= Duration::from_secs(1) {
++            c.capture_once()?;
++            last_frame = Instant::now();
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -750,6 +865,57 @@ mod tests {
+         check(&["active", "done"], 2, Ok(()), 2);
+     }
+ 
++    #[test]
++    fn interactive_sends_each_line_and_prints_events_as_they_come() {
++        use crate::protocol::{encode, ev};
++        use crate::transport::{Incoming, mem_pair};
++        use serde_json::{Value, json};
++
++        let (transport, mut brain) = mem_pair();
++        let (backends, _) = fakes::backends(Some(FAKE_TARGET));
++        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
++        let created = json!({"session": "s_1", "brain": "test"});
++        brain.send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)).unwrap();
++        c.start(Duration::from_secs(1)).unwrap();
++        let task = json!({"task_id": 7, "state": "active", "title": "open the docs"});
++        brain.send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task)).unwrap();
++        brain.send_text(encode(ev::SAY, Some("s_1"), 1.0, 3, &json!({"text": "on it"}))).unwrap();
++        let idle = json!({"label": "Listening"});
++        brain.send_text(encode(ev::LABEL_UPDATED, Some("s_1"), 1.0, 4, &idle)).unwrap();
++
++        let (tx, lines) = std::sync::mpsc::channel();
++        for line in ["open the docs", "and then the blog", "/stop 7", "/stop x"] {
++            tx.send(line.to_string()).unwrap();
++        }
++        drop(tx);
++        let mut out = Vec::new();
++        interactive(&mut c, None, lines, |l| out.push(serde_json::from_str::<Value>(&l).unwrap())).unwrap();
++
++        let kinds: Vec<&str> = out.iter().map(|o| o["type"].as_str().unwrap()).collect();
++        // The second request waits for the first task to end (the brain is busy).
++        assert_eq!(kinds, ["request", "task", "queued", "say", "stop", "label", "error", "request"]);
++        assert_eq!(out[1]["state"], "active");
++        assert_eq!(out[3]["text"], "on it");
++        assert_eq!(out[7]["text"], "and then the blog");
++        let mut sent = Vec::new();
++        while let Ok(Some(m)) = brain.recv(Duration::from_millis(10)) {
++            match m {
++                Incoming::Text(t) => {
++                    let env: Value = serde_json::from_str(&t).unwrap();
++                    sent.push((env["type"].as_str().unwrap().to_string(), env["data"].clone()));
++                }
++                Incoming::Binary(_) => {}
++                Incoming::Closed => break,
++            }
++        }
++        let wanted = |kind: &str| sent.iter().filter(|(k, _)| k == kind).map(|(_, d)| d.clone()).collect::<Vec<_>>();
++        assert_eq!(
++            wanted(ev::INPUT_TEXT_APPEND),
++            [json!({"text": "open the docs"}), json!({"text": "and then the blog"})]
++        );
++        assert_eq!(wanted(ev::TASK_DISMISS), [json!({"task_id": 7})]);
++    }
++
+     #[test]
+     fn dry_run_is_the_default_and_drive_is_refused() {
+         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
+@@ -759,6 +925,10 @@ mod tests {
          );
          assert!(parse_args(&s(&["--text", "  "])).is_err());
          assert!(parse_args(&s(&["--mode", "drive"])).is_err());
++        assert!(parse_args(&s(&["--interactive"])).unwrap().interactive);
 +        let a = parse_args(&s(&["--mode", "drive", "--unattended"])).unwrap();
 +        assert!(a.unattended && a.mode == Mode::Drive);
 +        assert!(!parse_args(&s(&[])).unwrap().unattended);
          assert!(
              parse_args(&s(&["--mode", "background"]))
                  .unwrap_err()
+diff --git a/clients/core/src/session.rs b/clients/core/src/session.rs
+index ac2216b..b8a5bad 100644
+--- a/clients/core/src/session.rs
++++ b/clients/core/src/session.rs
+@@ -289,6 +289,11 @@ impl<T: Transport> Client<T> {
+         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+     }
+ 
++    /// `task.activate`, `task.dismiss` or `task.finish` for one task.
++    pub fn send_task(&mut self, kind: &str, task_id: u64) -> Result<(), String> {
++        self.send(kind, &json!({ "task_id": task_id }))
++    }
++
+     /// Capture and send one frame if the scope allows it, then the target's
+     /// element table (Private mode). Returns whether a frame was sent.
+     pub fn capture_once(&mut self) -> Result<bool, String> {
+diff --git a/clients/linux/src/lib.rs b/clients/linux/src/lib.rs
+index 90ce513..508b9f7 100644
+--- a/clients/linux/src/lib.rs
++++ b/clients/linux/src/lib.rs
+@@ -195,7 +195,7 @@ pub fn main() -> i32 {
+     // A run without --text only checks the connection: it builds no screen
+     // backend at all (on Wayland that would open the screen-share dialog and
+     // a PipeWire stream), so the fake ones stand in and no frame is sent.
+-    let result = if a.fake || a.text.is_none() {
++    let result = if a.fake || (a.text.is_none() && !a.interactive) {
+         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+     } else {
 diff --git a/clients/linux/tests/xvfb_e2e.rs b/clients/linux/tests/xvfb_e2e.rs
-index 63ec25a..cb9a3f8 100644
+index 63ec25a..b079d3f 100644
 --- a/clients/linux/tests/xvfb_e2e.rs
 +++ b/clients/linux/tests/xvfb_e2e.rs
-@@ -224,6 +224,7 @@ fn xvfb_end_to_end() {
+@@ -224,6 +224,8 @@ fn xvfb_end_to_end() {
              fake: false,
              seconds: 20,
              yes: false,
 +            unattended: false,
++            interactive: false,
          };
          assert!(real.monitor.is_some(), "the XInput2 monitor started");
          let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();

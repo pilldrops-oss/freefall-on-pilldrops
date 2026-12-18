@@ -5,8 +5,8 @@ cd "$(dirname "$0")"
 
 APPIMAGE_URL=https://github.com/walidboulanouar/freefall/releases/download/v0.3.0/Freefall-linux-x86_64.AppImage
 APPIMAGE_SHA256=40750bd353c954faa61611cdf4afc6e819dec972d1028a6199eb9b20e6834327
-CLIENT_URL=https://github.com/pilldrops-oss/freefall-on-pilldrops/releases/download/client-v0.3.0-unattended.1/freefall-linux
-CLIENT_SHA256=e475e3875f019585321e3aec551793bf8451e8f95c02a38b2d361eb80ff719ee
+CLIENT_URL=https://github.com/pilldrops-oss/freefall-on-pilldrops/releases/download/client-v0.3.0-unattended.2/freefall-linux
+CLIENT_SHA256=95ee18fbab96304c6e489aa947f82ae859b8aea288d19e8c5c680920d7de2daf
 PROVIDER=${FREEFALL_PROVIDER:-anthropic:claude-sonnet-5-5}
 export DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session
 
@@ -41,5 +41,7 @@ pgrep -f at-spi-bus-launcher >/dev/null || /usr/libexec/at-spi-bus-launcher --la
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
   echo "ANTHROPIC_API_KEY is not set: tasks will fail until you add it to this sandbox's environment." >&2
 fi
-echo "Freefall is ready. Open the Terminal tab and run: ff \"search the web for PillDrops\""
+# The control panel on port 8080 (the Preview tab): voice, tasks and status in the browser.
+setsid -f /opt/freefall/squashfs-root/python/bin/python3 -I panel/panel.py >/tmp/panel.log 2>&1
+echo "Freefall is ready. Open the Preview tab for the control panel, or run in the Terminal tab: ff \"search the web for PillDrops\""
 exec freefall serve --host 127.0.0.1 --provider "$PROVIDER" --decider local

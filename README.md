@@ -8,18 +8,32 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 1. Click **Run on PillDrops** and sign in. The deploy page opens with this repo and its settings filled in.
 2. Under **Environment variables**, add `ANTHROPIC_API_KEY=<your key>`.
-3. Click **Create sandbox**. The first start installs Freefall in about two minutes.
-4. Open the **Screen** tab to watch the desktop, and the **Terminal** tab to give it tasks:
+3. Click **Create sandbox**. The first start installs Freefall in about a minute.
+4. Open the **Preview** tab: the control panel shows the desktop live next to the controls.
 
-   ```sh
-   ff "search the web for PillDrops sandboxes and open the first result"
-   ```
+## The control panel
 
-   Or from your own machine:
+- **Talk or type.** Hold **Hold to talk** (or Space) and speak, or type in the box. Your browser turns speech into text, so voice needs Chrome or Edge.
+- **Give more tasks while it works.** Freefall does one task at a time; new ones wait in the list as *queued* and start when the current one ends.
+- **Ask for status.** Say or type "status" or "what are you doing?", or press **Status**: the panel answers at once from what Freefall is doing (current task, last step, what is queued) and reads it out.
+- **Hear replies.** Finished tasks and Freefall's messages are spoken. Untick **Speak replies** to keep it quiet.
+- **Stop.** **Stop task** (or say "stop") ends the current task and moves on to the next queued one. **Stop all** ends everything and drops the queue.
 
-   ```sh
-   pilldrops exec <sandbox-id> -- ff "search the web for PillDrops sandboxes"
-   ```
+The panel lets whoever opens it control the desktop, so it stays behind the sandbox's access link. Do not make this sandbox public.
+
+## From the terminal
+
+The **Terminal** tab runs one task per command:
+
+```sh
+ff "search the web for PillDrops sandboxes and open the first result"
+```
+
+Or from your own machine:
+
+```sh
+pilldrops exec <sandbox-id> -- ff "search the web for PillDrops sandboxes"
+```
 
 By default Freefall sees and acts only in Chromium. To work in another app, name it; `ff` opens it if it isn't running:
 
@@ -27,7 +41,7 @@ By default Freefall sees and acts only in Chromium. To work in another app, name
 FF_APP=mousepad ff "write a three-line shopping list: milk, eggs, bread"
 ```
 
-Press Ctrl+C in the terminal to stop a task. `FF_SECONDS` caps how long one task may run (300 by default).
+Press Ctrl+C in the terminal to stop a task. `FF_SECONDS` caps how long one task may run (300 by default). Use either the panel or `ff` at a time: both move the same mouse.
 
 ## Pick a model
 
@@ -43,7 +57,8 @@ This setup runs Freefall unattended: no one is there to answer its safety questi
 
 - installs the accessibility services the desktop's apps use to describe their windows
 - downloads Freefall v0.3.0 (checksum-pinned) and runs its brain inside the sandbox, reachable only from inside it
-- downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds an `--unattended` flag: the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen
+- downloads a Linux client built from Freefall v0.3.0 plus [`patches/unattended.patch`](patches/unattended.patch), which adds two flags: `--unattended` (the stock headless client refuses drive mode and answers no to every safety question, so it cannot finish most tasks without a person at the screen) and `--interactive` (one open session: each line on stdin is a request, queued while a task runs, and events print as JSON lines)
+- starts the control panel ([`panel/`](panel/)) on port 8080: a small server on Freefall's own Python that keeps one `--interactive` client running and relays the page's requests and the client's events
 
 [`scripts/build-client.sh`](scripts/build-client.sh) rebuilds that client from source on Debian 12.
 
