@@ -11,8 +11,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Drop">
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
-<link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap">
@@ -391,7 +392,7 @@
   .grow { flex: 1; min-width: 0; }
   .bad { color: var(--bad); }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .brand .hero-orb { width: 26px; height: 26px; margin: 0; animation: none; }
+  .brand img, .ob-brand img { width: 28px; height: 28px; border-radius: 7px; }
   .dot-red { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-left: 6px; }
   .nav-foot .btn.on { color: var(--text); background: var(--surface-2); }
   .logo { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
@@ -455,7 +456,6 @@
   .ob { min-height: 100%; display: flex; flex-direction: column; padding: 24px 36px; animation: fade .3s both; }
   .ob-top { display: flex; align-items: center; gap: 16px; }
   .ob-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; min-width: 150px; }
-  .ob-brand .hero-orb { width: 26px; height: 26px; margin: 0; animation: none; }
   .ob-top > :last-child { min-width: 150px; text-align: right; }
   .ob-steps { flex: 1; display: flex; justify-content: center; align-items: center; gap: 4px; flex-wrap: wrap; }
   .ob-step { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 13px; color: var(--muted); }
@@ -522,7 +522,7 @@
 <div class="shell">
   <aside class="sidebar" id="sidebar" aria-label="Agents">
     <div class="side-top">
-      <div class="brand"><span class="hero-orb"></span>Drop</div>
+      <div class="brand"><img src="icon.svg" alt="">Drop</div>
       <button class="btn ink round" id="newBtn" type="button" title="New agent" aria-label="New agent"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
     <nav class="nav" id="nav"></nav>

@@ -1896,7 +1896,7 @@ function onboardView() {
     i ? h('span', { class: 'ob-line' }) : null,
     h('span', { class: 'ob-step' + (i < at ? ' done' : i === at ? ' on' : '') }, h('i', {}, i < at ? '✓' : String(i + 1)), label)]).flat())
   return h('div', { class: 'ob' },
-    h('div', { class: 'ob-top' }, h('div', { class: 'ob-brand' }, h('span', { class: 'hero-orb' }), 'Drop'), bar || h('span', { class: 'grow' }),
+    h('div', { class: 'ob-top' }, h('div', { class: 'ob-brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Drop'), bar || h('span', { class: 'grow' }),
       step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Already set up? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); goStep('connect') } }, 'Sign in'))
         : h('a', { class: 'small', href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'Need help?')),
     h('div', { class: 'ob-body' }, ({ welcome: obWelcome, connect: obConnect, keys: obKeys, voice: obVoice, start: obStart })[step]()))
@@ -2174,7 +2174,7 @@ function startTour(i = 0) {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.4.1'
+const APP_VERSION = '1.4.2'
 let updateWorker = null
 
 function updateBanner(worker) {
