@@ -406,10 +406,17 @@
   .alert.calm b { color: var(--warn); }
   .alert.good { background: var(--ok-weak); color: var(--text); }
   .alert.good b { color: var(--ok); }
+  .alert.stack { flex-wrap: wrap; } .alert.stack .grow { flex-basis: 100%; }
+  dialog.conn .alert { margin-bottom: 12px; }
   .ai-chip { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 11px; border-radius: 999px; border: 0; background: var(--ok-weak); color: var(--ok); cursor: pointer; white-space: nowrap; }
   .ai-chip.low { background: var(--warn-weak); color: var(--warn); }
   .conn-mini:disabled { opacity: .55; cursor: default; }
   .size-pick { margin-top: 14px; }
+  .wait-full { position: fixed; inset: 0; z-index: 95; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(6px); animation: rise .3s var(--ease) both; }
+  .wait-card { max-width: 440px; width: 100%; padding: 28px; border-radius: 24px; text-align: center; display: grid; gap: 10px; justify-items: center; }
+  .wait-card h2 { margin: 8px 0 0; }
+  .wait-card p { margin: 0; }
+  .wait-card .row { margin-top: 8px; gap: 10px; flex-wrap: wrap; }
   .demo-box { position: fixed; left: 12px; bottom: 12px; z-index: 90; padding: 10px 14px; border-radius: 16px; max-width: 230px; display: grid; gap: 6px; font-size: 13px; }
   .demo-box summary { cursor: pointer; font-weight: 700; }
   .demo-box[open] { box-shadow: var(--shadow-sm); }

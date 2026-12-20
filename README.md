@@ -37,6 +37,8 @@ Usage analytics are linked to your Drop account (events like "task finished"; ne
 
 Each new agent's size is yours to choose within your plan (New agent, or "Agent size · Change" while starting): vCPU, memory (4 GB recommended) and disk (10 GB or more), with the price per hour while it runs and the disk per month while it exists, from the server's rates (`/v1/pricing`, else `/v1/billing`), else the published card marked "estimate". The last choice is remembered in the browser.
 
+On a free plan (Pay as you go), Drop runs one agent at a time, at most 2 vCPU and 4 GB: **New agent** offers to stop the running one (it pauses and keeps its files) or keep using it, and a paused agent stays paused until you resume it. When every machine is busy (`503 capacity_full` or `fleet_unavailable`), the app shows "All machines are busy · You're in line" and retries by itself (10 s, growing to 60 s, with jitter) until the agent starts or you cancel; free plans also get "Upgrade for a reserved machine".
+
 ### Try it locally
 
 `bash scripts/demo-local.sh` serves this branch's app at http://127.0.0.1:8765/?demo=1 against local stand-ins for the account server, Drop's service and one agent (127.0.0.1 only; no account, no keys, nothing leaves the machine). **Demo controls** (bottom left) flip AI credit, machine credit, the plan and free-credit refusals. Ctrl-C stops everything. Development only.

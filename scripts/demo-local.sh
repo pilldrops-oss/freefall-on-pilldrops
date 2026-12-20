@@ -33,7 +33,9 @@ cat <<MSG
     4. Demo controls (bottom left): AI credit 80% used, then AI credit used up, then ask again;
        "Add my key" with any key starting sk-ant- switches the agent; "Continue the task".
     5. Machine credit out, then back. Plan: Pay as you go, Pro or Max (the size picker follows).
-    6. Settings: AI and Machine rows, Privacy, Sign out (deletes this browser's key).
+    6. Machines full, then New agent: you wait in line; "Machines free again" starts it. On Pay as you go,
+       a second agent asks to stop the first (it pauses; Resume brings it back).
+    7. Settings: AI and Machine rows, Privacy, Sign out (deletes this browser's key).
   Ctrl-C stops everything.
 
 MSG

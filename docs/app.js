@@ -348,6 +348,7 @@ class Agent {
   }
 
   status() {
+    if (this.paused) return { key: 'offline', text: 'Paused' }
     if (!this.connected) {
       if (this.everConnected) return { key: 'offline', text: 'Reconnecting' }
       // A desktop made in the last few minutes is still installing Freefall.
@@ -362,6 +363,11 @@ class Agent {
 
   async connect() {
     if (this.closed) return
+    // Opening a paused agent wakes it: on a free plan that would run two at once, so it waits for Resume.
+    if (!LOCAL && this.info.state === 'paused' && !this.resuming) {
+      await loadMachine()
+      if (machine.free) { this.paused = true; return changed(this) }
+    }
     if (LOCAL) { this.base = location.origin; this.token = '' } else try {
       const detail = await api(`/v1/sandboxes/${this.id}`)
       Object.assign(this.info, detail)
@@ -1611,7 +1617,7 @@ function updateAgent() {
   els.aiChip.hidden = !onTrial() || aiCredit.percent == null || !!a.keySwitched
   els.aiChip.textContent = trialBlocked ? 'AI credit used up · Add my key' : `AI credit · ${aiCredit.percent}% left`
   els.aiChip.classList.toggle('low', trialBlocked || aiCredit.percent <= 20)
-  renderAlert(a, machine.out && !a.machineDismissed ? 'machine' : a.keySwitched ? 'switched' : trialBlocked && !a.creditDismissed ? 'credit' : !onTrial() && health.claude?.ok === false ? 'key' : '')
+  renderAlert(a, a.paused ? 'paused' : machine.out && !a.machineDismissed ? 'machine' : a.keySwitched ? 'switched' : trialBlocked && !a.creditDismissed ? 'credit' : !onTrial() && health.claude?.ok === false ? 'key' : '')
   renderChat(a)
   if (els.jobsTab === 'jobs') renderJobs(a)
   else renderActivity(a)
@@ -1620,13 +1626,16 @@ function updateAgent() {
 
 // One card over the chat when the AI can't answer: free AI credit used up, or a rejected key.
 function renderAlert(a, kind) {
-  const sig = kind + (health.claude?.text || '')
+  const sig = kind + (health.claude?.text || '') + runningAgents().length
   if (sig === els.alertSig) return
   els.alertSig = sig
   els.alert.hidden = !kind
-  els.alert.className = 'alert agent-alert' + ({ credit: ' calm', machine: ' calm', switched: ' good' }[kind] || '')
+  els.alert.className = 'alert agent-alert' + ({ credit: ' calm', machine: ' calm', paused: ' calm', switched: ' good' }[kind] || '')
   const fix = (label, fn) => LOCAL ? h('span', { class: 'small' }, 'Add your key at drop.pilldrops.com → Connections.') : h('button', { class: 'btn sm ink', type: 'button', onclick: fn }, label)
+  const running = machine.free && runningAgents().find(x => x !== a)
   els.alert.replaceChildren(...{
+    paused: [h('div', { class: 'grow' }, h('b', {}, 'This agent is paused. '), 'Its files are kept.' + (running ? ` Free plans run one agent at a time, so ${running.name} stops when this one resumes.` : '')),
+      h('button', { class: 'btn sm ink', type: 'button', onclick: () => resumeAgent(a) }, running ? `Stop ${running.name} and resume` : 'Resume')],
     machine: LOCAL ? machineCard('machine').slice(0, 1) : machineCard('machine', () => { a.machineDismissed = true; changed() }),
     credit: [h('div', { class: 'grow' }, h('b', {}, 'Your free AI credit is used up. '), 'Add your own AI key to keep going. Your agent, its files and this conversation stay.'),
       fix('Add my key', () => addOwnKey(a)), h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { a.creditDismissed = true; changed() } }, 'Not now')],
@@ -1993,16 +2002,22 @@ setInterval(loadAiCredit, 60000)
 
 // The machine side: the PillDrops plan and balance that pay for the agents' computers (GET /v1/billing).
 // Out of credit, creates and wakes answer 402, and a running agent is stopped; plan caps answer 400 plan_limit.
-const machine = { out: false, plan: '', balance: null, caps: null, pricing: null, checked: 0, seq: 0 }
-async function loadMachine() {
-  if (LOCAL || !settings.key || Date.now() - machine.checked < 5000) return
+const machine = { out: false, plan: '', balance: null, caps: null, pricing: null, free: false, checked: 0, seq: 0 }
+// Free plans get one running agent at a time, at most 2 vCPU and 4 GB, whatever the server would allow.
+const FREE_CAPS = { max_vcpu: 2, max_mem_mb: 4 * 1024 }
+function loadMachine() {
+  if (LOCAL || !settings.key) return Promise.resolve()
+  if (Date.now() - machine.checked < 5000) return machine.loading || Promise.resolve()
   machine.checked = Date.now()
-  const seq = ++machine.seq
+  return (machine.loading = checkMachine(++machine.seq))
+}
+async function checkMachine(seq) {
   try {
     const b = await api('/v1/billing')
     if (!b.enabled || seq !== machine.seq) return // a newer check answers instead
     const wasOut = machine.out
-    Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, pricing: b.pricing, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null })
+    Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, pricing: b.pricing, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null,
+      free: b.plan?.id === 'free' || b.plan?.price_monthly === 0 })
     if (machine.out && !wasOut) track('task_failed', { reason: 'machine_credit' })
     changed()
   } catch { /* no billing on this server (self-hosted) */ }
@@ -2250,7 +2265,7 @@ const SIZE_OPTIONS = { vcpu: [2, 4, 8], memory_mb: [4 * GB, 8 * GB, 16 * GB], st
 const CAP_KEYS = { vcpu: 'max_vcpu', memory_mb: 'max_mem_mb', storage_mb: 'max_storage_mb' }
 // The options the plan allows, or null when it allows less than Drop needs. Unknown caps allow all.
 function sizeChoices() {
-  const c = machine.caps || {}
+  const c = machine.free ? { ...machine.caps, ...FREE_CAPS } : machine.caps || {}
   const out = {}
   for (const [k, list] of Object.entries(SIZE_OPTIONS)) {
     const max = c[CAP_KEYS[k]]
@@ -2303,11 +2318,13 @@ function sizePicker(collapsed) {
         type: 'button', role: 'radio', 'aria-checked': String(v === size[key]), class: v === size[key] ? 'on' : '',
         onclick: () => { settings.size = { ...size, [key]: v }; saveSettings(); draw() },
       }, name(v)))))
-    box.replaceChildren(
+    box.replaceChildren(...[
+      machine.free ? h('div', { class: 'small muted' }, 'Free plans run one agent at a time, up to 2 vCPU and 4 GB. ',
+        h('a', { href: billingUrl(), target: '_blank', rel: 'noopener', onclick: () => track('upgrade_clicked') }, 'Upgrade for bigger agents')) : null,
       row('vCPU', 'vcpu', String),
       row('Memory', 'memory_mb', v => v / GB + ' GB' + (v === 4 * GB ? ' · recommended' : '')),
       row('Disk', 'storage_mb', v => v / GB + ' GB'),
-      h('div', { class: 'small muted size-est' }, estimateText(size)))
+      h('div', { class: 'small muted size-est' }, estimateText(size))].filter(Boolean))
   }
   box.redraw = draw
   draw()
@@ -2334,6 +2351,8 @@ async function createAgent(attach) {
       track('agent_create', { vcpu: size.vcpu })
     } catch (e) {
       if (e.status === 402) { machine.out = true; changed(); throw Object.assign(e, { kind: 'machine' }) }
+      if (e.status === 503 && ['capacity_full', 'fleet_unavailable', undefined].includes(e.code)) throw Object.assign(e, { kind: 'capacity' })
+      if (e.status === 429) throw Object.assign(e, { message: 'Your plan runs a limited number of agents at once. Stop one, then start another.' })
       if (e.code !== 'plan_limit') throw e
       track('plan_limit_hit')
       // The caps changed, or were unknown: read them again and fit the size to them, once. With no caps
@@ -2352,6 +2371,100 @@ async function createAgent(attach) {
 }
 // A start that failed: the machine card for credit or plan refusals, else the error.
 const startError = e => (e.kind ? machineCard(e.kind) : ['Could not start an agent: ' + e.message])
+
+// Agents using a machine now: paused and gone ones don't count against a free plan's one agent.
+const runningAgents = () => [...agents.values()].filter(a => !a.gone && !a.paused && !['paused', 'stopped', 'terminated'].includes(a.info.state))
+
+// Pausing keeps the agent's files and frees its machine; it stays in the list as Paused.
+async function stopAgent(a) {
+  await api(`/v1/sandboxes/${a.id}/pause`, { method: 'POST' })
+  a.close()
+  Object.assign(a, { paused: true, connected: false, closed: false })
+  a.info.state = 'paused'
+  changed()
+}
+async function resumeAgent(a) {
+  const other = machine.free && runningAgents().find(x => x !== a)
+  try {
+    if (other) await stopAgent(other)
+    await api(`/v1/sandboxes/${a.id}/resume`, { method: 'POST' })
+  } catch (e) {
+    if (e.status === 402) { machine.out = true; return changed() }
+    if (e.status === 503) return toast('All machines are busy right now. Try again in a minute.', true)
+    return toast(`Could not resume ${a.name}: ${e.message}`, true)
+  }
+  Object.assign(a, { paused: false, resuming: true })
+  a.info.state = 'running'
+  a.connect()
+  changed()
+}
+
+// Starts an agent, waiting in line when every machine is busy: retried automatically with backoff
+// (10 s, growing to 60 s, with jitter) until it starts, fails another way, or the user cancels.
+// Resolves the agent, or null when cancelled.
+async function startAgent(attach, onWait) {
+  try {
+    return await createAgent(attach)
+  } catch (e) {
+    if (e.kind !== 'capacity') throw e
+  }
+  track('task_failed', { reason: 'capacity' })
+  onWait?.()
+  return new Promise((resolve, reject) => {
+    const since = Date.now()
+    let tries = 0
+    let next = 0
+    let timer = null
+    const clock = h('div', { class: 'small muted' })
+    const done = fn => { clearTimeout(timer); clearInterval(tick); overlay.remove(); fn() }
+    const overlay = h('div', { class: 'wait-full', role: 'status', 'aria-live': 'polite' }, h('div', { class: 'wait-card card' },
+      h('div', { class: 'spinner dark' }),
+      h('h2', {}, machine.free ? 'All free machines are busy' : 'All machines are busy'),
+      h('p', { class: 'muted' }, 'You’re in line: we’ll start your agent automatically.'),
+      clock,
+      h('div', { class: 'row center' },
+        h('button', { class: 'btn', type: 'button', onclick: () => done(() => resolve(null)) }, 'Cancel'),
+        machine.free ? h('a', { class: 'btn ink', href: billingUrl(), target: '_blank', rel: 'noopener', onclick: () => track('upgrade_clicked') }, 'Upgrade for a reserved machine') : null)))
+    const mmss = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+    const tick = setInterval(() => { clock.textContent = `Waiting ${mmss(Date.now() - since)} · next try in ${Math.max(0, Math.ceil((next - Date.now()) / 1000))} s` }, 500)
+    const attempt = async () => {
+      try {
+        const a = await createAgent(attach)
+        done(() => resolve(a))
+      } catch (e) {
+        if (e.kind !== 'capacity') return done(() => reject(e))
+        schedule()
+      }
+    }
+    const schedule = () => {
+      const delay = Math.min(60, 10 * 1.5 ** tries++) * (0.8 + Math.random() * 0.4) * 1000
+      next = Date.now() + delay
+      timer = setTimeout(attempt, delay)
+    }
+    document.body.append(overlay)
+    schedule()
+  })
+}
+
+// Free plans run one agent at a time: offer to stop (pause) the running one, or keep using it.
+function freeLimitRow(onStopped) {
+  const busy = runningAgents()
+  if (!machine.free || !busy.length) return null
+  track('plan_limit_hit')
+  const a = busy[0]
+  const stop = h('button', { class: 'btn sm ink', type: 'button', onclick: async () => {
+    stop.disabled = true
+    try {
+      await stopAgent(a)
+      onStopped()
+    } catch (e) {
+      stop.disabled = false
+      toast(`Could not stop ${a.name}: ${e.message}`, true)
+    }
+  } }, `Stop ${a.name} and start a new one`)
+  return h('div', { class: 'alert calm stack' }, h('div', { class: 'grow' }, h('b', {}, 'Free plans run one agent at a time. '), `${a.name} is running; stopping it keeps its files.`),
+    stop, h('a', { class: 'btn sm ghost', href: '#agent=' + a.id, onclick: () => document.querySelector('dialog.conn[open]')?.close() }, `Keep using ${a.name}`))
+}
 
 // The keys a new agent gets: Claude, GitHub when connected, and the other vault keys picked.
 function attachList(picked) {
@@ -2404,25 +2517,32 @@ async function newAgent() {
   const hint = h('span', { class: 'small muted grow' })
   const err = h('div', { class: 'conn-status err', hidden: true })
   const start = h('button', { class: 'btn ink', type: 'button' }, 'Start agent')
+  const limit = h('div')
+  let limitSig = ''
   const draw = () => {
     list.replaceChildren(...keyRows(draw), ...[others.row(), others.chips()].filter(Boolean))
-    start.disabled = !aiReady()
-    hint.textContent = aiReady() ? 'Ready in about a minute.' : 'Connect an AI to start.'
+    const busy = machine.free && runningAgents().length > 0
+    const sig = machine.free + runningAgents().map(a => a.id).join()
+    if (sig !== limitSig) { limitSig = sig; limit.replaceChildren(...[freeLimitRow(draw)].filter(Boolean)) }
+    start.disabled = !aiReady() || busy
+    hint.textContent = !aiReady() ? 'Connect an AI to start.' : busy ? 'One agent at a time on a free plan.' : 'Ready in about a minute.'
   }
+  loadMachine().then(draw)
   const d = h('dialog', { class: 'conn' },
     h('div', { class: 'conn-head' }, h('div', { class: 'hero-orb', style: 'width: 44px; height: 44px; margin: 0' }),
       h('div', { class: 'grow' }, h('h2', {}, 'Start an agent'), h('div', { class: 'small muted' }, 'We check what it needs first, so it doesn’t fail later.')),
       h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x'))),
-    list, h('h4', { class: 'set-h' }, 'Agent size'), sizePicker(false), err, h('div', { class: 'actions' }, hint, start))
+    limit, list, h('h4', { class: 'set-h' }, 'Agent size'), sizePicker(false), err, h('div', { class: 'actions' }, hint, start))
   start.onclick = async () => {
     start.disabled = true
     settings.attach = others.picked()
     saveSettings()
     try {
-      const a = await createAgent(attachList(others.picked()))
+      const a = await startAgent(attachList(others.picked()), () => d.close())
       d.close()
-      location.hash = 'agent=' + a.id
+      if (a) location.hash = 'agent=' + a.id
     } catch (e) {
+      if (!d.open) return toast(startError(e).map(n => n.textContent ?? n).join(' '), true)
       err.hidden = false
       err.className = e.kind ? 'alert calm' : 'conn-status err'
       err.replaceChildren(...startError(e))
@@ -2550,7 +2670,8 @@ function obAI() {
       saveSettings()
       track('ai_choice', { kind, provider: 'claude' })
       show('wait', 'Starting your agent… it’s ready in about a minute.')
-      const a = await createAgent(attachList([]))
+      const a = await startAgent(attachList([]))
+      if (!a) return show('')
       Object.assign(settings, { onboarded: true, tourPending: true })
       saveSettings()
       onboardStep = null
@@ -2672,6 +2793,7 @@ function demoControls() {
     h('div', { class: 'small muted' }, 'Local stand-ins only. Nothing leaves this machine.'),
     btn('AI credit 80% used', { credit: 20 }), btn('AI credit used up', { credit: 0 }),
     btn('Machine credit out', { out: true }), btn('Machine credit back', { out: false }),
+    btn('Machines full', { full: true }), btn('Machines free again', { full: false }),
     h('label', { class: 'small' }, 'Plan ', plan),
     h('label', { class: 'small' }, 'Free AI credit ', h('select', { 'aria-label': 'Free AI credit', onchange: e => set({ refuse: e.target.value }, 'free AI credit: ' + e.target.selectedOptions[0].text) },
       h('option', { value: '' }, 'given'), h('option', { value: 'verify_email' }, 'credit not ready'), h('option', { value: 'under_review' }, 'under review'), h('option', { value: 'not_eligible' }, 'not eligible'), h('option', { value: 'personal_only' }, 'team account'))),

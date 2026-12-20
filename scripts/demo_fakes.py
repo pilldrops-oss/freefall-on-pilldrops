@@ -33,7 +33,7 @@ LOCK = threading.Lock()
 
 def fresh():
     return {"clients": {}, "codes": {}, "keys": [], "secrets": {}, "sandboxes": {}, "plan": "payg", "out": False,
-            "trial": {"state": "none", "percent_left": 100.0}, "refuse": "", "events": [], "chat": [], "own_key": False, "busy": False, "scene": "idle"}
+            "trial": {"state": "none", "percent_left": 100.0}, "refuse": "", "full": False, "events": [], "chat": [], "own_key": False, "busy": False, "scene": "idle"}
 
 
 S = fresh()
@@ -153,8 +153,18 @@ class Account(Base):
             b = json.loads(raw)
             S["secrets"][b["name"]] = b["value"]
             return self.out(200, {"name": b["name"]})
+        if u.path.endswith("/pause") or u.path.endswith("/resume"):
+            sb = S["sandboxes"].get(u.path.split("/")[3])
+            if not sb:
+                return self.out(404, {"error": "not found"})
+            if u.path.endswith("/resume") and S["full"]:
+                return self.out(503, {"error": "no node has capacity for this sandbox", "code": "capacity_full"}, headers={"Retry-After": "5"})
+            sb["state"] = "paused" if u.path.endswith("/pause") else "running"
+            return self.out(200, sb)
         if u.path == "/v1/sandboxes":
             b = json.loads(raw)
+            if S["full"]:
+                return self.out(503, {"error": "no node has capacity for this sandbox", "code": "capacity_full"}, headers={"Retry-After": "5"})
             if S["out"]:
                 return self.out(402, {"error": "out of credits (balance $0.00): new sandboxes are refused until you add credit in Billing; nothing was deleted"})
             plan = PLANS[S["plan"]]
@@ -163,7 +173,7 @@ class Account(Base):
                     return self.out(400, {"error": f"requested {want} {what}, but your {plan['name']} plan allows at most {cap}", "code": "plan_limit"})
             sid = "sb-demo" + secrets.token_hex(3) + "-" + secrets.token_hex(4)
             S["sandboxes"][sid] = {"id": sid, "template": "desktop", "name": "drop", "public_port": 8080, "url": "http://127.0.0.1:8792/",
-                                   "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "secret_refs": b.get("secret_refs"),
+                                   "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "secret_refs": b.get("secret_refs"), "state": "running",
                                    "vcpu": b.get("vcpu"), "memory_mb": b.get("memory_mb"), "storage_mb": b.get("storage_mb")}
             S["own_key"] = "ANTHROPIC_API_KEY" in (b.get("secret_refs") or [])
             return self.out(201, S["sandboxes"][sid])
@@ -197,7 +207,9 @@ def demo(cmd):
             S["plan"] = cmd["plan"]
         if "refuse" in cmd:
             S["refuse"] = cmd["refuse"]
-    return {"plan": S["plan"], "out": S["out"], "trial": S["trial"]}
+        if "full" in cmd:
+            S["full"] = bool(cmd["full"])
+    return {"plan": S["plan"], "out": S["out"], "trial": S["trial"], "full": S["full"]}
 
 
 class DropService(Base):
