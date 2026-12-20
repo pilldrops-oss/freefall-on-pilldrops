@@ -2017,7 +2017,7 @@ async function checkMachine(seq) {
     if (!b.enabled || seq !== machine.seq) return // a newer check answers instead
     const wasOut = machine.out
     Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, pricing: b.pricing, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null,
-      free: b.plan?.id === 'free' || b.plan?.price_monthly === 0 })
+      planId: b.plan?.id || '', free: b.plan?.id === 'free' || b.plan?.price_monthly === 0 })
     if (machine.out && !wasOut) track('task_failed', { reason: 'machine_credit' })
     changed()
   } catch { /* no billing on this server (self-hosted) */ }
@@ -2376,8 +2376,9 @@ const startError = e => (e.kind ? machineCard(e.kind) : ['Could not start an age
 const runningAgents = () => [...agents.values()].filter(a => !a.gone && !a.paused && !['paused', 'stopped', 'terminated'].includes(a.info.state))
 
 // Pausing keeps the agent's files and frees its machine; it stays in the list as Paused.
-async function stopAgent(a) {
+async function stopAgent(a, reason) {
   await api(`/v1/sandboxes/${a.id}/pause`, { method: 'POST' })
+  track('agent_paused', { reason })
   a.close()
   Object.assign(a, { paused: true, connected: false, closed: false })
   a.info.state = 'paused'
@@ -2386,8 +2387,9 @@ async function stopAgent(a) {
 async function resumeAgent(a) {
   const other = machine.free && runningAgents().find(x => x !== a)
   try {
-    if (other) await stopAgent(other)
+    if (other) await stopAgent(other, 'free_limit')
     await api(`/v1/sandboxes/${a.id}/resume`, { method: 'POST' })
+    track('agent_resumed')
   } catch (e) {
     if (e.status === 402) { machine.out = true; return changed() }
     if (e.status === 503) return toast('All machines are busy right now. Try again in a minute.', true)
@@ -2408,7 +2410,7 @@ async function startAgent(attach, onWait) {
   } catch (e) {
     if (e.kind !== 'capacity') throw e
   }
-  track('task_failed', { reason: 'capacity' })
+  track('capacity_wait_started', { plan: machine.planId || 'unknown' })
   onWait?.()
   return new Promise((resolve, reject) => {
     const since = Date.now()
@@ -2416,23 +2418,29 @@ async function startAgent(attach, onWait) {
     let next = 0
     let timer = null
     const clock = h('div', { class: 'small muted' })
-    const done = fn => { clearTimeout(timer); clearInterval(tick); overlay.remove(); fn() }
+    const done = (outcome, fn) => {
+      clearTimeout(timer)
+      clearInterval(tick)
+      overlay.remove()
+      track('capacity_wait_ended', { secs: Math.round((Date.now() - since) / 1000), outcome })
+      fn()
+    }
     const overlay = h('div', { class: 'wait-full', role: 'status', 'aria-live': 'polite' }, h('div', { class: 'wait-card card' },
       h('div', { class: 'spinner dark' }),
       h('h2', {}, machine.free ? 'All free machines are busy' : 'All machines are busy'),
       h('p', { class: 'muted' }, 'You’re in line: we’ll start your agent automatically.'),
       clock,
       h('div', { class: 'row center' },
-        h('button', { class: 'btn', type: 'button', onclick: () => done(() => resolve(null)) }, 'Cancel'),
+        h('button', { class: 'btn', type: 'button', onclick: () => done('cancelled', () => resolve(null)) }, 'Cancel'),
         machine.free ? h('a', { class: 'btn ink', href: billingUrl(), target: '_blank', rel: 'noopener', onclick: () => track('upgrade_clicked') }, 'Upgrade for a reserved machine') : null)))
     const mmss = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
     const tick = setInterval(() => { clock.textContent = `Waiting ${mmss(Date.now() - since)} · next try in ${Math.max(0, Math.ceil((next - Date.now()) / 1000))} s` }, 500)
     const attempt = async () => {
       try {
         const a = await createAgent(attach)
-        done(() => resolve(a))
+        done('started', () => resolve(a))
       } catch (e) {
-        if (e.kind !== 'capacity') return done(() => reject(e))
+        if (e.kind !== 'capacity') return done('failed', () => reject(e))
         schedule()
       }
     }
@@ -2455,7 +2463,7 @@ function freeLimitRow(onStopped) {
   const stop = h('button', { class: 'btn sm ink', type: 'button', onclick: async () => {
     stop.disabled = true
     try {
-      await stopAgent(a)
+      await stopAgent(a, 'free_limit')
       onStopped()
     } catch (e) {
       stop.disabled = false

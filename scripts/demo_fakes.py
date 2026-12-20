@@ -29,6 +29,13 @@ PLANS = {
 }
 PRICING = {"vcpu_sec": 0.000014, "gb_sec": 0.0000045, "storage_gb_month": 0.15}
 LOCK = threading.Lock()
+# The event names Drop's service accepts; anything else is refused, as the real service does.
+EVENT_NAMES = {
+    "landing_view", "signin_started", "signin_done", "signin_failed", "ai_choice", "trial_granted", "trial_refused",
+    "agent_create", "agent_ready", "task_started", "task_finished", "task_failed", "ai_credit_80", "ai_credit_used_up",
+    "own_key_added", "plan_limit_hit", "upgrade_clicked", "connector_connected", "privacy_text_optin", "request_text_shared",
+    "capacity_wait_started", "capacity_wait_ended", "agent_paused", "agent_resumed",
+}
 
 
 def fresh():
@@ -238,8 +245,11 @@ class DropService(Base):
             return self.out(200, {"token": "dtr_demo" + secrets.token_hex(8), "base_url": "http://127.0.0.1:8793/anthropic/v1", "model": "claude-haiku-5-5",
                                   "cap_usd": 1.0, "used_usd": 0, "percent_left": S["trial"]["percent_left"]})
         if u.path == "/v1/events":
-            b = json.loads(raw)
-            S["events"].extend(b.get("events", []))
+            events = json.loads(raw).get("events", [])
+            unknown = sorted({e.get("name") for e in events} - EVENT_NAMES)
+            if unknown:
+                return self.out(400, {"error": {"code": "unknown_event", "message": "unknown event: " + ", ".join(map(str, unknown))}})
+            S["events"].extend(events)
             return self.out(200, {"ok": True})
         self.out(404, {})
 
