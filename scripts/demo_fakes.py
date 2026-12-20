@@ -36,6 +36,11 @@ EVENT_NAMES = {
     "own_key_added", "plan_limit_hit", "upgrade_clicked", "connector_connected", "privacy_text_optin", "request_text_shared",
     "capacity_wait_started", "capacity_wait_ended", "agent_paused", "agent_resumed",
 }
+EVENT_ENUMS = {
+    "capacity_wait_started": {"plan": ["free", "paid"]},
+    "capacity_wait_ended": {"outcome": ["started", "cancelled", "failed"]},
+    "agent_paused": {"reason": ["free_limit", "user"]},
+}
 
 
 def fresh():
@@ -249,6 +254,10 @@ class DropService(Base):
             unknown = sorted({e.get("name") for e in events} - EVENT_NAMES)
             if unknown:
                 return self.out(400, {"error": {"code": "unknown_event", "message": "unknown event: " + ", ".join(map(str, unknown))}})
+            for e in events:
+                for prop, allowed in EVENT_ENUMS.get(e["name"], {}).items():
+                    if (e.get("props") or {}).get(prop) not in allowed:
+                        return self.out(400, {"error": {"code": "bad_event", "message": f"{e['name']}.{prop} must be one of {allowed}"}})
             S["events"].extend(events)
             return self.out(200, {"ok": True})
         self.out(404, {})

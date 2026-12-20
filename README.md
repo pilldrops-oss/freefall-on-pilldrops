@@ -39,6 +39,8 @@ Each new agent's size is yours to choose within your plan (New agent, or "Agent 
 
 On a free plan (Pay as you go), Drop runs one agent at a time, at most 2 vCPU and 4 GB: **New agent** offers to stop the running one (it pauses and keeps its files) or keep using it, and a paused agent stays paused until you resume it. When every machine is busy (`503 capacity_full` or `fleet_unavailable`), the app shows "All machines are busy · You're in line" and retries by itself (10 s, growing to 60 s, with jitter) until the agent starts or you cancel; free plans also get "Upgrade for a reserved machine".
 
+`python3 scripts/check-events.py` checks the usage events against Drop's service's lists: every name the app sends, and the values it passes for enum props (`capacity_wait_started.plan`, `capacity_wait_ended.outcome`, `agent_paused.reason`), which must also match the demo stand-in. The app itself skips an event with an unlisted value rather than send it, since the service refuses a whole batch for one.
+
 ### Try it locally
 
 `bash scripts/demo-local.sh` serves this branch's app at http://127.0.0.1:8765/?demo=1 against local stand-ins for the account server, Drop's service and one agent (127.0.0.1 only; no account, no keys, nothing leaves the machine). **Demo controls** (bottom left) flip AI credit, machine credit, the plan and free-credit refusals. Ctrl-C stops everything. Development only.

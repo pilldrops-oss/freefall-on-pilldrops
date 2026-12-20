@@ -285,8 +285,17 @@ function trialHeaders() {
 const analyticsOn = () => !LOCAL && !!settings.key && usesDrop() && settings.analytics !== false
 // Keys or tokens someone pasted into a request never leave the browser.
 const redact = text => String(text).replace(/\b(sk-ant-|sk-or-|sk-|ghp_|gho_|github_pat_|sf_|dtr_|AKIA)[A-Za-z0-9_-]{8,}/g, '[redacted]')
+// Values Drop's service accepts for its enum props (it refuses a whole batch on any other value);
+// scripts/check-events.py checks this list against the call sites and the demo's stand-in.
+const EVENT_ENUMS = {
+  capacity_wait_started: { plan: ['free', 'paid'] },
+  capacity_wait_ended: { outcome: ['started', 'cancelled', 'failed'] },
+  agent_paused: { reason: ['free_limit', 'user'] },
+}
 function track(name, props = {}) {
   if (!analyticsOn()) return
+  const bad = Object.entries(EVENT_ENUMS[name] || {}).find(([k, ok]) => !ok.includes(props[k]))
+  if (bad) return console.warn(`Drop: not sending ${name}: ${bad[0]}=${props[bad[0]]}`)
   if (name === 'request_text_shared') {
     if (!settings.shareText) return
     props = { text: redact(props.text).slice(0, 500) }
@@ -2017,7 +2026,7 @@ async function checkMachine(seq) {
     if (!b.enabled || seq !== machine.seq) return // a newer check answers instead
     const wasOut = machine.out
     Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, pricing: b.pricing, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null,
-      planId: b.plan?.id || '', free: b.plan?.id === 'free' || b.plan?.price_monthly === 0 })
+      free: b.plan?.id === 'free' || b.plan?.price_monthly === 0 })
     if (machine.out && !wasOut) track('task_failed', { reason: 'machine_credit' })
     changed()
   } catch { /* no billing on this server (self-hosted) */ }
@@ -2410,7 +2419,7 @@ async function startAgent(attach, onWait) {
   } catch (e) {
     if (e.kind !== 'capacity') throw e
   }
-  track('capacity_wait_started', { plan: machine.planId || 'unknown' })
+  track('capacity_wait_started', { plan: machine.free ? 'free' : 'paid' })
   onWait?.()
   return new Promise((resolve, reject) => {
     const since = Date.now()
