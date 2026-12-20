@@ -515,6 +515,52 @@
   .tour-tip { position: fixed; background: var(--surface); color: var(--text); border-radius: 18px; padding: 16px 18px; box-shadow: 0 20px 40px -16px rgba(0,0,0,.45); font-size: 14px; animation: pop .3s var(--ease) both; }
   .tour-tip p { margin: 6px 0 12px; line-height: 1.45; }
   .tour-n { width: 22px; height: 22px; border-radius: 50%; background: var(--peach); color: #2b2824; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; }
+  /* Collapsible panels: the agent list folds to a 64 px rail, the screen and jobs to a tab strip */
+  .rail-av, .side-tabs, .side-hide, .nav-foot .ri, .rail-btn { display: none; }
+  @media (min-width: 901px) {
+    .shell { transition: grid-template-columns .28s var(--ease); }
+    .sidebar { overflow: hidden; }
+    .rail-btn { display: inline-flex; font-size: 16px; font-weight: 700; color: var(--muted); }
+    .rail .shell { grid-template-columns: 64px minmax(0, 1fr); }
+    .rail .sidebar { align-items: center; padding: 18px 0 12px; gap: 12px; border-right: 1px solid var(--border); }
+    .side-top { gap: 4px; }
+    .side-top .brand { margin-right: auto; }
+    .rail .side-top { display: contents; }
+    .rail .nav { order: 1; }
+    .rail .nav-foot { order: 2; }
+    .rail #railBtn { order: 3; width: 40px; height: 40px; border-radius: 13px; }
+    .rail .side-top .brand { font-size: 0; gap: 0; margin: 0; }
+    .rail .brand img { width: 34px; height: 34px; border-radius: 9px; }
+    .rail #newBtn, .rail .agent-card, .rail .all-link, .rail .nav > p, .rail .nav-foot .lbl, .rail .nav-foot .install-btn, .rail #helpBtn, .rail #versionBtn { display: none; }
+    .rail .nav { align-items: center; width: 100%; margin: 0; padding: 4px 0; gap: 10px; }
+    .rail .rail-av { display: grid; }
+    .rail .nav-foot { flex-direction: column; align-items: center; gap: 6px; border-top: 0; padding-top: 0; }
+    .rail .nav-foot .ri { display: block; }
+    .rail .nav-foot .btn { position: relative; width: 40px; height: 40px; padding: 0; border-radius: 13px; }
+    .rail .nav-foot .dot-red { position: absolute; top: 6px; right: 6px; margin: 0; }
+    .rail .rail-btn { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+    .rail-av { position: relative; flex: none; place-items: center; width: 40px; height: 40px; border-radius: 13px; border: 0; padding: 0; background: var(--surface); color: var(--muted);
+      font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; box-shadow: var(--shadow-sm); transition: transform .2s var(--ease), background .2s, color .2s; }
+    .rail-av:hover { transform: translateY(-1px); color: var(--text); }
+    .rail-av.on { background: var(--me); color: var(--on-me); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--me); }
+    .rail-av.add { background: none; box-shadow: none; border: 1.5px dashed var(--surface-3); }
+    .rail-av i { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 50%; border: 2.5px solid var(--bg); background: var(--ok); }
+    .rail-av i.k-working, .rail-av i.k-thinking { background: var(--accent); }
+    .rail-av i.k-starting { background: var(--warn); }
+    .rail-av i.k-offline { background: var(--bad); }
+
+    .agent { transition: grid-template-columns .28s var(--ease); }
+    .side-hide { display: inline-flex; flex: none !important; width: 40px; font-size: 16px; font-weight: 700; }
+    .side-closed .agent { grid-template-columns: minmax(0, 1fr) 52px; }
+    .side-closed .right { padding: 18px 0; border-left: 1px solid var(--border); overflow: hidden; }
+    .side-closed .right > :not(.side-tabs) { display: none; }
+    .side-closed .side-tabs { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .side-tabs .open-btn { width: 36px; height: 36px; padding: 0; border-radius: 12px; font-size: 16px; font-weight: 700; background: var(--surface); box-shadow: var(--shadow-sm); }
+    .side-tab { writing-mode: vertical-rl; transform: rotate(180deg); display: flex; align-items: center; gap: 8px; padding: 14px 8px; border: 0; border-radius: 14px; background: none;
+      color: var(--muted); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .side-tab:hover { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+    .side-tab .dot { width: 8px; height: 8px; color: var(--rec); }
+  }
   ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .22s; }
 </style>
 </head>
@@ -523,14 +569,15 @@
   <aside class="sidebar" id="sidebar" aria-label="Agents">
     <div class="side-top">
       <div class="brand"><img src="icon.svg" alt="">Drop</div>
+      <button class="btn ghost round rail-btn" id="railBtn" type="button" aria-controls="sidebar"></button>
       <button class="btn ink round" id="newBtn" type="button" title="New agent" aria-label="New agent"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
     <nav class="nav" id="nav"></nav>
     <div class="nav-foot">
       <button class="btn ghost install-btn" type="button" hidden><svg class="i"><use href="#i-download"/></svg> Install app</button>
-      <a class="btn ghost needs-api" id="connBtn" href="#connections">Connections<span class="dot-red" id="connDot" hidden></span></a>
+      <a class="btn ghost needs-api" id="connBtn" href="#connections" title="Connections"><svg class="i ri"><use href="#i-key"/></svg><span class="lbl">Connections</span><span class="dot-red" id="connDot" hidden></span></a>
       <button class="btn ghost" id="helpBtn" type="button">Help</button>
-      <button class="btn ghost" id="settingsBtn" type="button">Settings</button>
+      <button class="btn ghost" id="settingsBtn" type="button" title="Settings"><svg class="i ri"><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
       <button class="btn ghost version" id="versionBtn" type="button" title="Check for updates"></button>
     </div>
   </aside>
@@ -641,6 +688,7 @@
 <video id="pipVideo" class="pip-source" muted playsinline></video>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2M17 6l3 3M14 9l2 2"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></symbol>
   <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M2 2l20 20M9 9v1a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3M19 10a7 7 0 0 1-.8 3.2M5 10a7 7 0 0 0 11.2 5.6M12 17v5"/></symbol>

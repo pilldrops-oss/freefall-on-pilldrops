@@ -1001,6 +1001,13 @@ function renderNav() {
           h('div', { class: 'sub' }, agentLine(a)))
       }),
       list.length ? null : h('p', { class: 'small muted', style: 'padding: 8px' }, 'No agents yet. Press + to start one.'),
+      list.length > 1 ? h('button', { class: 'rail-av' + (view.name === 'overview' ? ' on' : ''), type: 'button', title: 'All agents', 'aria-label': 'All agents', onclick: () => { location.hash = 'all' } }, icon('grid')) : null,
+      ...list.map(a => {
+        const key = a.thinking && !a.active && a.connected ? 'thinking' : a.status().key
+        return h('button', { class: 'rail-av' + (view.id === a.id ? ' on' : ''), type: 'button', title: a.name, 'aria-label': `${a.name}, ${pillFor(a).textContent}`, onclick: () => { location.hash = 'agent=' + a.id } },
+          initials(a.name), h('i', { class: 'k-' + key }))
+      }),
+      LOCAL ? null : h('button', { class: 'rail-av add', type: 'button', title: 'New agent', 'aria-label': 'New agent', onclick: newAgent }, icon('plus')),
     ].filter(Boolean))
   }
   $('connDot').hidden = !needsYou()
@@ -1010,6 +1017,34 @@ function renderNav() {
     if (shot && img.src !== shot) img.src = shot
   }
 }
+
+// "Hotels" -> "HO", "App builder" -> "AB", "Agent 3c959" -> "3C"
+function initials(name) {
+  const words = name.split(/\s+/).filter(w => w && !/^agent$/i.test(w))
+  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || name).slice(0, 2)).toUpperCase()
+}
+
+// Folded panels, remembered in this browser. Until chosen, narrow windows start folded.
+const narrow = innerWidth < 1280
+function applyPanels() {
+  const rail = settings.rail ?? narrow
+  const closed = settings.sideClosed ?? narrow
+  document.documentElement.classList.toggle('rail', rail)
+  document.documentElement.classList.toggle('side-closed', closed)
+  const b = $('railBtn')
+  b.textContent = rail ? '»' : '«'
+  b.title = rail ? 'Show the agent list' : 'Fold the agent list'
+  b.setAttribute('aria-label', b.title)
+  b.setAttribute('aria-expanded', String(!rail))
+  for (const t of document.querySelectorAll('[data-side]')) t.setAttribute('aria-expanded', String(!closed))
+}
+function setPanels(change) {
+  Object.assign(settings, change)
+  saveSettings()
+  applyPanels()
+}
+$('railBtn').onclick = () => setPanels({ rail: !(settings.rail ?? narrow) })
+applyPanels()
 
 function openSidebar() { $('sidebar').classList.add('open'); $('scrim').classList.add('open') }
 function closeSidebar() { $('sidebar').classList.remove('open'); $('scrim').classList.remove('open') }
@@ -1240,16 +1275,29 @@ function agentView() {
   els.jobsTitle = h('b')
   els.jobsToggle = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { els.jobsTab = els.jobsTab === 'jobs' ? 'log' : 'jobs'; els.sideSig = ''; update() } })
   els.sideBody = h('div', { class: 'jobs-scroll' })
+  const openSide = tab => () => {
+    if (tab) { els.jobsTab = tab; els.sideSig = '' }
+    setPanels({ sideClosed: false })
+    update()
+  }
+  els.screenTab = h('button', { class: 'side-tab', type: 'button', 'data-side': '', 'aria-controls': 'agentSide', onclick: openSide() })
+  els.jobsTabBtn = h('button', { class: 'side-tab', type: 'button', 'data-side': '', 'aria-controls': 'agentSide', onclick: openSide('jobs') })
+  const sideTabs = h('div', { class: 'side-tabs' },
+    h('button', { class: 'btn open-btn', type: 'button', 'data-side': '', 'aria-controls': 'agentSide', title: 'Show the screen and jobs', 'aria-label': 'Show the screen and jobs', onclick: openSide() }, '«'),
+    els.screenTab, els.jobsTabBtn)
+  const hideSide = h('button', { class: 'btn side-hide', type: 'button', 'data-side': '', 'aria-controls': 'agentSide', title: 'Fold the screen and jobs', 'aria-label': 'Fold the screen and jobs', onclick: () => setPanels({ sideClosed: true }) }, '»')
   if (settings.tourPending) setTimeout(() => { if (view.id === a.id && !document.querySelector('.tour')) startTour() }, 900)
   els.root = h('div', { class: 'agent' },
     h('div', { class: 'center' },
       h('div', { class: 'agent-head' }, els.name, els.meta, h('span', { class: 'spacer' }), els.stops[0], menu()),
       els.alert, els.mini, els.chatBody, vbarBox(input, composer.submit)),
-    h('div', { class: 'right' },
+    h('div', { class: 'right', id: 'agentSide' },
+      sideTabs,
       h('button', { class: 'btn sm back', type: 'button', onclick: () => { els.pane = 'chat'; update() } }, icon('back'), 'Chat'),
       h('div', { class: 'card screen-card' }, els.big.root,
-        h('div', { class: 'screen-actions' }, els.rec, els.pip, h('button', { class: 'btn needs-api', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, 'Take over'))),
+        h('div', { class: 'screen-actions' }, els.rec, els.pip, h('button', { class: 'btn needs-api', type: 'button', title: 'Use the desktop yourself', onclick: () => takeControl(a) }, 'Take over'), hideSide)),
       h('div', { class: 'card jobs' }, h('div', { class: 'jobs-head' }, els.jobsTitle, els.jobsToggle), els.sideBody)))
+  applyPanels()
   return els.root
 }
 
@@ -1284,6 +1332,9 @@ function updateAgent() {
   els.root.dataset.pane = els.pane
   els.jobsTitle.textContent = els.jobsTab === 'jobs' ? 'Desktop jobs' : 'Activity'
   els.jobsToggle.textContent = els.jobsTab === 'jobs' ? 'Activity' : 'Jobs'
+  const waiting = (a.active ? 1 : 0) + a.queue.length
+  els.screenTab.replaceChildren(a.connected && a.screen ? h('span', { class: 'dot' }) : '', a.recording ? 'Screen · Rec' : 'Screen')
+  els.jobsTabBtn.textContent = waiting ? `Jobs · ${waiting}` : 'Jobs'
   const keyBad = health.claude?.ok === false
   if (els.alert.hidden === keyBad || els.alertText !== health.claude?.text) {
     els.alertText = health.claude?.text
@@ -2174,7 +2225,7 @@ function startTour(i = 0) {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.4.2'
+const APP_VERSION = '1.5.0'
 let updateWorker = null
 
 function updateBanner(worker) {
