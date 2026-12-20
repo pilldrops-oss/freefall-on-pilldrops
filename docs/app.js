@@ -2038,6 +2038,8 @@ const TRIAL_REFUSED = {
   personal_only: 'Free AI credit is for personal accounts. Switch to your personal account or add your own AI key.',
 }
 function trialError(e) {
+  // Email verification happens in the account profile, which opens from the dashboard.
+  if (e.code === 'verify_email') return ['Verify your email to get free AI credit. ', h('a', { href: apiBase() + '/dashboard/', target: '_blank', rel: 'noopener' }, 'Verify email ↗'), ' Meanwhile add your own AI key.']
   if (TRIAL_REFUSED[e.code]) return [TRIAL_REFUSED[e.code]]
   if (e instanceof TypeError) return ['Free AI credit isn’t available right now. Use your own key, or try again later.']
   return [e.message]
@@ -2664,7 +2666,7 @@ function demoControls() {
     btn('Machine credit out', { out: true }), btn('Machine credit back', { out: false }),
     h('label', { class: 'small' }, 'Plan ', plan),
     h('label', { class: 'small' }, 'Free AI credit ', h('select', { 'aria-label': 'Free AI credit', onchange: e => set({ refuse: e.target.value }, 'free AI credit: ' + e.target.selectedOptions[0].text) },
-      h('option', { value: '' }, 'given'), h('option', { value: 'under_review' }, 'under review'), h('option', { value: 'not_eligible' }, 'not eligible'), h('option', { value: 'personal_only' }, 'team account'))),
+      h('option', { value: '' }, 'given'), h('option', { value: 'verify_email' }, 'email not verified'), h('option', { value: 'under_review' }, 'under review'), h('option', { value: 'not_eligible' }, 'not eligible'), h('option', { value: 'personal_only' }, 'team account'))),
     btn('Reset demo', { reset: true }))
   document.body.append(box)
 }
