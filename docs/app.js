@@ -10,6 +10,16 @@ const PANEL_PORT = 8080
 // The preview is already signed in, so no PillDrops key is needed and the panel is same-origin.
 const LOCAL = location.hostname.match(/^\d+-(sb-[a-z0-9-]+)\./i)?.[1] || null
 if (LOCAL) document.documentElement.classList.add('local')
+// Sign-in is offered only where Drop itself is served; anywhere else (a share link, a custom domain) a key is pasted.
+const CAN_SIGN_IN = !LOCAL && /^(drop\.pilldrops\.com|localhost|127\.0\.0\.1)$/.test(location.hostname)
+// Demo mode (scripts/demo-local.sh): every service is a local stand-in, with controls to flip their state.
+const DEMO = (() => {
+  if (LOCAL || !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return false
+  try {
+    if (new URLSearchParams(location.search).has('demo')) sessionStorage.setItem('drop-demo', '1')
+    return sessionStorage.getItem('drop-demo') === '1'
+  } catch { return false }
+})()
 const DESKTOP_PORT = 6080
 const REPO = 'https://github.com/pilldrops-oss/freefall-on-pilldrops.git'
 const STATUS_RE = /^(status|progress|what('?s| is) (the )?(status|progress)|what are you doing( now| right now)?|where are you( at)?|how('?s| is) it going)\??$/i
@@ -32,9 +42,11 @@ let settings = loadSettings()
 function saveSettings() {
   try { localStorage.setItem(STORE, JSON.stringify(settings)) } catch { /* private mode: this session only */ }
 }
-const apiBase = () => (settings.api || 'https://pilldrops.com').replace(/\/+$/, '')
+const apiBase = () => (settings.api || (DEMO ? 'http://127.0.0.1:8791' : 'https://pilldrops.com')).replace(/\/+$/, '')
 // Drop's own service: free AI credit and anonymous usage events.
-const dropBase = () => (settings.dropApi || 'https://api.drop.pilldrops.com').replace(/\/+$/, '')
+const dropBase = () => (settings.dropApi || (DEMO ? 'http://127.0.0.1:8793' : 'https://api.drop.pilldrops.com')).replace(/\/+$/, '')
+// Only with a PillDrops account: a self-hosted server's key never goes to Drop's service.
+const usesDrop = () => DEMO || !!settings.dropApi || apiBase() === 'https://pilldrops.com'
 
 async function api(path, opts = {}, base = apiBase()) {
   const r = await fetch(base + path, {
@@ -125,6 +137,15 @@ function closeMenus() { for (const m of document.querySelectorAll('.menu-list'))
 const AUTH = 'drop-auth' // localStorage: {state, verifier, clientId, redirect, mode} while signing in
 const AUTH_RESULT = 'drop-auth-result' // localStorage: {code, state, error} from auth.html
 const signin = { state: 'idle', error: '' } // idle | waiting | blocked | cancelled | error | done
+let signinWin = null
+// Several open tabs all hear the answer: only the tab that started the sign-in trades the code.
+function tabId() {
+  try {
+    let id = sessionStorage.getItem('drop-tab')
+    if (!id) sessionStorage.setItem('drop-tab', id = b64url(crypto.getRandomValues(new Uint8Array(9))))
+    return id
+  } catch { return 'tab' }
+}
 const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } },
@@ -147,7 +168,7 @@ function setSignin(state, error = '') {
 // Runs from the click itself, so the popup isn't blocked; phones and the installed app use this tab.
 async function startSignIn(redirect) {
   const mode = redirect || installed() || matchMedia('(max-width: 900px)').matches ? 'redirect' : 'popup'
-  const win = mode === 'popup' ? window.open('about:blank', 'drop-signin', 'popup,width=480,height=720') : null
+  const win = signinWin = mode === 'popup' ? window.open('about:blank', 'drop-signin', 'popup,width=480,height=720') : null
   if (mode === 'popup' && !win) { track('signin_failed', { reason: 'blocked' }); return setSignin('blocked') }
   track('signin_started', { method: 'oauth' })
   setSignin('waiting')
@@ -161,7 +182,7 @@ async function startSignIn(redirect) {
     const reg = await r.json().catch(() => ({}))
     if (!r.ok || !reg.client_id) throw new Error(reg.error || `the server answered ${r.status}`)
     store.set(AUTH_RESULT, null)
-    store.set(AUTH, { state, verifier, clientId: reg.client_id, redirect: back, mode })
+    store.set(AUTH, { state, verifier, clientId: reg.client_id, redirect: back, mode, tab: tabId() })
     const url = apiBase() + '/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: back, code_challenge: challenge, code_challenge_method: 'S256', state, scope: 'sandbox' })
     if (win) { win.location.href = url; watchPopup(win) } else location.assign(url)
   } catch (e) {
@@ -187,10 +208,11 @@ function watchPopup(win) {
 async function finishSignIn() {
   const result = store.get(AUTH_RESULT)
   const pending = store.get(AUTH)
-  if (!result || !pending) return
+  if (!result || !pending || pending.tab !== tabId()) return
   store.set(AUTH_RESULT, null)
+  // An answer from an older sign-in window: close it and keep waiting for the current one.
+  if (result.state !== pending.state) { signinWin?.close(); return }
   store.set(AUTH, null)
-  if (result.state !== pending.state) return setSignin('error', 'This sign-in expired. Please try again.')
   if (result.error) {
     track('signin_failed', { reason: result.error === 'access_denied' ? 'cancelled' : 'error' })
     return result.error === 'access_denied' ? setSignin('cancelled') : setSignin('error', 'Sign-in failed: ' + result.error)
@@ -234,15 +256,17 @@ async function deleteSignInKey() {
   try {
     const keys = await api('/v1/keys')
     const mine = (Array.isArray(keys) ? keys : []).find(k => k.masked_key === maskKey(settings.key))
-    if (mine) await api('/v1/keys/' + mine.id, { method: 'DELETE' })
+    if (!mine) return false
+    await api('/v1/keys/' + mine.id, { method: 'DELETE' })
     return true
   } catch { return false }
 }
 
 // ---------------------------------------------------------------- usage events
 
-// Anonymous usage events for Drop's own service: what people do, never screenshots, keys or what
-// they ask (unless they turn on "Share request text"). Kept in this browser until they can be sent.
+// Usage events for Drop's own service, linked to the Drop account: what people do, never screenshots,
+// keys or what they ask (unless they turn on "Share request text"). Nothing is kept or sent before
+// sign-in, where the notice is shown. Kept in this browser until they can be sent.
 const EVENTS = 'drop-events'
 const EVENT_MAX = 200
 let eventTimer = null
@@ -250,28 +274,31 @@ function deviceId() {
   if (!settings.device) { settings.device = b64url(crypto.getRandomValues(new Uint8Array(12))); saveSettings() }
   return settings.device
 }
+const analyticsOn = () => !LOCAL && !!settings.key && usesDrop() && settings.analytics !== false
+// Keys or tokens someone pasted into a request never leave the browser.
+const redact = text => String(text).replace(/\b(sk-ant-|sk-or-|sk-|ghp_|gho_|github_pat_|sf_|dtr_|AKIA)[A-Za-z0-9_-]{8,}/g, '[redacted]')
 function track(name, props = {}) {
-  if (LOCAL || settings.analytics === false) return
-  if (name === 'request_text_shared' && !settings.shareText) return
+  if (!analyticsOn()) return
+  if (name === 'request_text_shared') {
+    if (!settings.shareText) return
+    props = { text: redact(props.text).slice(0, 500) }
+  }
   const queue = store.get(EVENTS) || []
   queue.push({ name, ts: new Date().toISOString(), props })
   store.set(EVENTS, queue.slice(-EVENT_MAX))
   clearTimeout(eventTimer)
   eventTimer = setTimeout(flushEvents, 3000)
 }
-// Before sign-in the service takes only these, without a key.
-const PUBLIC_EVENTS = new Set(['landing_view', 'signin_started', 'signin_failed'])
 let flushing = false
 async function flushEvents() {
-  if (flushing || LOCAL || settings.analytics === false) return
-  const queue = store.get(EVENTS) || []
-  const batch = (settings.key ? queue : queue.filter(e => PUBLIC_EVENTS.has(e.name))).slice(0, 50)
+  if (flushing || !analyticsOn()) return
+  const batch = (store.get(EVENTS) || []).slice(0, 50)
   if (!batch.length) return
   flushing = true
   try {
     const r = await fetch(dropBase() + '/v1/events', {
       method: 'POST', keepalive: true, body: JSON.stringify({ device: deviceId(), events: batch }),
-      headers: { 'Content-Type': 'application/json', ...(settings.key ? { Authorization: 'Bearer ' + settings.key } : {}) },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.key },
     })
     // Sent, or refused as invalid (which a retry can't fix): either way they leave the queue.
     if (r.ok || [400, 413, 422].includes(r.status)) store.set(EVENTS, (store.get(EVENTS) || []).filter(e => !batch.some(b => b.ts === e.ts && b.name === e.name)))
@@ -471,7 +498,7 @@ class Agent {
         this.chat.push({ role: 'user', text: e.text })
         if (live) {
           track('task_started', { via: Date.now() - (this.typedAt || 0) < 8000 ? 'text' : 'voice' })
-          track('request_text_shared', { text: String(e.text).slice(0, 500) })
+          track('request_text_shared', { text: e.text })
         }
         break
       case 'chat_notice': this.chat.push({ role: 'notice', text: e.text }); break
@@ -1308,7 +1335,8 @@ $('signOut').onclick = async () => {
   if (!removed) toast('Signed out. This device’s key couldn’t be removed; delete it on your keys page.', true)
   for (const a of agents.values()) a.close()
   agents.clear()
-  settings = { speak: settings.speak, listen: settings.listen, notify: settings.notify, names: settings.names, attach: settings.attach, voiceName: settings.voiceName, analytics: settings.analytics, shareText: settings.shareText, device: settings.device }
+  settings = { speak: settings.speak, listen: settings.listen, notify: settings.notify, names: settings.names, attach: settings.attach, voiceName: settings.voiceName, analytics: settings.analytics, shareText: settings.shareText, size: settings.size }
+  store.set(EVENTS, null)
   Object.assign(aiCredit, { state: null, percent: null })
   setSignin('idle')
   saveSettings()
@@ -1930,7 +1958,8 @@ async function loadVault() {
 }
 const isConnected = c => c.env.some(n => vault.names.has(n))
 const claudeReady = () => isConnected(CLAUDE) && health.claude?.ok !== false
-const onTrial = () => settings.ai === 'trial'
+// Chosen on this device, or else read from the vault (another device, or after signing in again).
+const onTrial = () => usesDrop() && (settings.ai ? settings.ai === 'trial' : vault.names.has('DROP_AI_TOKEN') && !vault.names.has('ANTHROPIC_API_KEY'))
 const aiReady = () => (onTrial() ? vault.names.has('DROP_AI_TOKEN') && aiCredit.state !== 'used_up' : claudeReady())
 const needsYou = () => !LOCAL && vault.loaded && !aiReady()
 
@@ -1938,7 +1967,7 @@ const needsYou = () => !LOCAL && vault.loaded && !aiReady()
 // vault as DROP_AI_TOKEN; the agent uses it when it has no Anthropic key of its own (ai-env.sh).
 const aiCredit = { state: null, percent: null } // state: none | active | used_up, from GET /v1/trial
 async function loadAiCredit() {
-  if (LOCAL || !settings.key || !onTrial()) return
+  if (LOCAL || !settings.key || !onTrial() || !usesDrop()) return
   try {
     const t = await dropApi('/v1/trial')
     Object.assign(aiCredit, { state: t.state, percent: Math.round(t.percent_left) })
@@ -1956,15 +1985,16 @@ setInterval(loadAiCredit, 60000)
 
 // The machine side: the PillDrops plan and balance that pay for the agents' computers (GET /v1/billing).
 // Out of credit, creates and wakes answer 402, and a running agent is stopped; plan caps answer 400 plan_limit.
-const machine = { out: false, plan: '', balance: null, caps: null, checked: 0 }
+const machine = { out: false, plan: '', balance: null, caps: null, pricing: null, checked: 0, seq: 0 }
 async function loadMachine() {
   if (LOCAL || !settings.key || Date.now() - machine.checked < 5000) return
   machine.checked = Date.now()
+  const seq = ++machine.seq
   try {
     const b = await api('/v1/billing')
-    if (!b.enabled) return
+    if (!b.enabled || seq !== machine.seq) return // a newer check answers instead
     const wasOut = machine.out
-    Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null })
+    Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, pricing: b.pricing, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null })
     if (machine.out && !wasOut) track('task_failed', { reason: 'machine_credit' })
     changed()
   } catch { /* no billing on this server (self-hosted) */ }
@@ -1976,7 +2006,7 @@ function machineCard(kind, dismiss) {
   const go = h('a', { class: 'btn sm ink', href: billingUrl(), target: '_blank', rel: 'noopener', onclick: () => track('upgrade_clicked') }, kind === 'plan' ? 'Upgrade' : 'Add credit')
   const later = dismiss ? h('button', { class: 'btn sm ghost', type: 'button', onclick: dismiss }, 'Not now') : null
   return (kind === 'plan'
-    ? [h('div', { class: 'grow' }, h('b', {}, 'Your plan doesn’t allow this agent size. '), `A Drop agent needs at least 2 vCPU, 4 GB of memory and 15 GB of disk${machine.plan ? `; your ${machine.plan} plan allows less` : ''}.`), go, later]
+    ? [h('div', { class: 'grow' }, h('b', {}, 'Your plan doesn’t allow this agent size. '), `A Drop agent needs at least 2 vCPU, 4 GB of memory and 10 GB of disk${machine.plan ? `; your ${machine.plan} plan allows less` : ''}.`), go, later]
     : [h('div', { class: 'grow' }, h('b', {}, 'Your machine credit is used up. '), 'Add credit to keep your agent running. Your files stay.'), go, later]).filter(Boolean)
 }
 function creditUsedUp() {
@@ -1986,6 +2016,7 @@ function creditUsedUp() {
   changed()
 }
 async function getTrial() {
+  if (!usesDrop()) throw Object.assign(new Error('Free AI credit needs a PillDrops account.'), { trial: true })
   if (vault.names.has('DROP_AI_TOKEN')) return loadAiCredit() // asking again would replace the token running agents use
   let t
   try {
@@ -2001,8 +2032,13 @@ async function getTrial() {
   await loadVault()
 }
 // What to show when free AI credit can't be had: a sentence, and a link when there is something to do.
+const TRIAL_REFUSED = {
+  under_review: 'Your account is being reviewed: free AI credit will be available soon. Meanwhile add your own AI key.',
+  not_eligible: 'Free AI credit isn’t available for this account. Add your own AI key.',
+  personal_only: 'Free AI credit is for personal accounts. Switch to your personal account or add your own AI key.',
+}
 function trialError(e) {
-  if (e.code === 'verify_phone') return [e.message + ' ', h('a', { href: apiBase() + '/dashboard/', target: '_blank', rel: 'noopener' }, 'Verify your phone ↗')]
+  if (TRIAL_REFUSED[e.code]) return [TRIAL_REFUSED[e.code]]
   if (e instanceof TypeError) return ['Free AI credit isn’t available right now. Use your own key, or try again later.']
   return [e.message]
 }
@@ -2015,11 +2051,17 @@ async function addOwnKey(agent) {
   settings.ai = 'own'
   saveSettings()
   track('own_key_added', { provider: 'claude', after_trial: trial })
-  if (agent) {
-    const r = agent.connected && value ? await agent.post('/ai/key', { anthropic_key: value }).catch(() => null) : null
-    agent.keySwitched = !!r?.ok
-    if (!r?.ok) toast('Saved. Start a new agent to use your key.', true)
+  // Switch the agents running now; ones that aren't connected keep the free AI credit until restarted.
+  let switched = 0
+  let left = 0
+  for (const a of agent ? [agent] : [...agents.values()]) {
+    const r = a.connected && value ? await a.post('/ai/key', { anthropic_key: value }).catch(() => null) : null
+    if (r?.ok) switched++
+    else left++
+    if (a === agent) a.keySwitched = !!r?.ok
   }
+  if (left) toast(`Saved. ${left === 1 && agent ? 'This agent' : left + ' agent' + (left === 1 ? '' : 's')} still ${left === 1 ? 'uses' : 'use'} the free AI credit: start a new agent to use your key.`, true)
+  else if (switched && !agent) toast(`Your key is in. ${switched} agent${switched === 1 ? '' : 's'} switched to it.`)
   changed()
 }
 
@@ -2043,7 +2085,7 @@ function noteKeyProblem(message) {
 }
 
 async function testAnthropic([key]) {
-  const r = await fetch('https://api.anthropic.com/v1/models?limit=100', {
+  const r = await fetch((DEMO ? dropBase() + '/anthropic' : 'https://api.anthropic.com') + '/v1/models?limit=100', {
     headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
   })
   const j = await r.json().catch(() => ({}))
@@ -2052,6 +2094,7 @@ async function testAnthropic([key]) {
 }
 
 async function testGitHub([token]) {
+  if (DEMO) { settings.githubLogin = 'you'; saveSettings(); return 'Signed in as @you (demo).' }
   const r = await fetch('https://api.github.com/user', { headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' } })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.message || `it answered ${r.status}`)
@@ -2190,34 +2233,109 @@ function updateConnections() {
 
 // ---------------------------------------------------------------- starting an agent
 
-const AGENT_SIZES = [{ vcpu: 4, memory_mb: 8192 }, { vcpu: 2, memory_mb: 4096 }]
+// Agent size: the user picks it within the plan's caps and pays for what runs. Drop needs at least
+// 2 vCPU, 4 GB of memory and 10 GB of disk (an idle agent uses about 1 GB and 2 GB).
+const GB = 1024
+const SIZE_OPTIONS = { vcpu: [2, 4, 8], memory_mb: [4 * GB, 8 * GB, 16 * GB], storage_mb: [10 * GB, 15 * GB, 20 * GB] }
+const CAP_KEYS = { vcpu: 'max_vcpu', memory_mb: 'max_mem_mb', storage_mb: 'max_storage_mb' }
+// The options the plan allows, or null when it allows less than Drop needs. Unknown caps allow all.
+function sizeChoices() {
+  const c = machine.caps || {}
+  const out = {}
+  for (const [k, list] of Object.entries(SIZE_OPTIONS)) {
+    const max = c[CAP_KEYS[k]]
+    out[k] = max ? list.filter(v => v <= max) : list.slice()
+    if (k === 'storage_mb' && max > list.at(-1)) out[k].push(max) // a larger disk the plan offers
+    if (!out[k].length) return null
+  }
+  return out
+}
+// Largest option at or under v, else the smallest.
+const fit = (v, list) => [...list].reverse().find(x => x <= v) ?? list[0]
+function defaultSize(ch) {
+  const vcpu = fit(4, ch.vcpu)
+  return { vcpu, memory_mb: fit(vcpu === 2 ? 4 * GB : 8 * GB, ch.memory_mb), storage_mb: fit(15 * GB, ch.storage_mb) }
+}
+function currentSize(ch) {
+  const want = settings.size || defaultSize(ch)
+  return { vcpu: fit(want.vcpu, ch.vcpu), memory_mb: fit(want.memory_mb, ch.memory_mb), storage_mb: fit(want.storage_mb, ch.storage_mb) }
+}
+
+// Rates: the server's when it says (GET /v1/pricing, else /v1/billing's per-second card), else PillDrops' published card.
+const rates = { vcpu_hour: 0.0504, gb_hour: 0.0162, storage_gb_month: 0.15, estimate: true }
+async function loadRates() {
+  if (!rates.estimate || LOCAL || !settings.key) return
+  try {
+    const p = await api('/v1/pricing')
+    if (p?.vcpu_hour) return Object.assign(rates, { vcpu_hour: p.vcpu_hour, gb_hour: p.gb_hour, storage_gb_month: p.storage_gb_month, estimate: false })
+  } catch { /* not on this server */ }
+  const b = machine.pricing
+  if (b?.vcpu_sec) Object.assign(rates, { vcpu_hour: b.vcpu_sec * 3600, gb_hour: b.gb_sec * 3600, storage_gb_month: b.storage_gb_month, estimate: false })
+}
+const perHour = z => z.vcpu * rates.vcpu_hour + z.memory_mb / GB * rates.gb_hour
+const sizeLabel = z => `${z.vcpu} vCPU · ${z.memory_mb / GB} GB · ${z.storage_mb / GB} GB · ~$${perHour(z).toFixed(2)}/h`
+const estimateText = z => `~$${perHour(z).toFixed(2)} per hour while running · disk ~$${(z.storage_mb / GB * rates.storage_gb_month).toFixed(2)}/month while it exists${rates.estimate ? ' (estimate)' : ''}`
+
+// The size picker: vCPU, memory and disk within the plan, with what it costs. Collapsed, one line with Change.
+function sizePicker(collapsed) {
+  const box = h('div', { class: 'size-pick' })
+  let open = !collapsed
+  const draw = () => {
+    const ch = sizeChoices()
+    if (!ch) return box.replaceChildren(h('div', { class: 'alert calm' }, ...machineCard('plan')))
+    const size = currentSize(ch)
+    if (!open) {
+      return box.replaceChildren(h('div', { class: 'size-line small' }, 'Agent size: ', h('b', {}, sizeLabel(size)), ' · ',
+        h('a', { href: '#', onclick: ev => { ev.preventDefault(); open = true; draw() } }, 'Change')))
+    }
+    const row = (label, key, name) => h('div', { class: 'size-row' }, h('span', { class: 'small muted' }, label),
+      h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, ...ch[key].map(v => h('button', {
+        type: 'button', role: 'radio', 'aria-checked': String(v === size[key]), class: v === size[key] ? 'on' : '',
+        onclick: () => { settings.size = { ...size, [key]: v }; saveSettings(); draw() },
+      }, name(v)))))
+    box.replaceChildren(
+      row('vCPU', 'vcpu', String),
+      row('Memory', 'memory_mb', v => v / GB + ' GB' + (v === 4 * GB ? ' · recommended' : '')),
+      row('Disk', 'storage_mb', v => v / GB + ' GB'),
+      h('div', { class: 'small muted size-est' }, estimateText(size)))
+  }
+  box.redraw = draw
+  draw()
+  loadMachine().then(loadRates).then(draw)
+  return box
+}
+
 async function createAgent(attach) {
   const create = size => api('/v1/sandboxes', {
     method: 'POST',
     body: JSON.stringify({
-      template: 'desktop', name: 'drop', ...size, storage_mb: 15360, timeout: 7200, port: PANEL_PORT,
+      template: 'desktop', name: 'drop', ...size, timeout: 7200, port: PANEL_PORT,
       setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
     }),
   })
-  // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent if one fits.
   await loadMachine()
-  const c = machine.caps
-  const fits = z => !c || ((!c.max_vcpu || z.vcpu <= c.max_vcpu) && (!c.max_mem_mb || z.memory_mb <= c.max_mem_mb) && (!c.max_storage_mb || 15360 <= c.max_storage_mb))
-  const sizes = AGENT_SIZES.filter(fits)
+  let ch = sizeChoices()
+  if (!ch) { track('plan_limit_hit'); throw Object.assign(new Error('plan too small'), { kind: 'plan' }) }
+  let size = currentSize(ch)
   let sb
-  for (const [i, size] of sizes.entries()) {
+  for (let tries = 0; !sb; tries++) {
     try {
       sb = await create(size)
       track('agent_create', { vcpu: size.vcpu })
-      break
     } catch (e) {
       if (e.status === 402) { machine.out = true; changed(); throw Object.assign(e, { kind: 'machine' }) }
       if (e.code !== 'plan_limit') throw e
       track('plan_limit_hit')
-      if (i === sizes.length - 1) throw Object.assign(e, { kind: 'plan' })
+      // The caps changed, or were unknown: read them again and fit the size to them, once. With no caps
+      // to read, try Drop's smallest agent.
+      machine.checked = 0
+      await loadMachine()
+      ch = sizeChoices()
+      const smaller = !ch ? null : machine.caps ? currentSize(ch) : { vcpu: 2, memory_mb: 4 * GB, storage_mb: 10 * GB }
+      if (tries || !smaller || JSON.stringify(smaller) === JSON.stringify(size)) throw Object.assign(e, { kind: 'plan' })
+      size = smaller
     }
   }
-  if (!sb) { track('plan_limit_hit'); throw Object.assign(new Error('plan too small'), { kind: 'plan' }) }
   if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
   changed()
   return agents.get(sb.id)
@@ -2285,7 +2403,7 @@ async function newAgent() {
     h('div', { class: 'conn-head' }, h('div', { class: 'hero-orb', style: 'width: 44px; height: 44px; margin: 0' }),
       h('div', { class: 'grow' }, h('h2', {}, 'Start an agent'), h('div', { class: 'small muted' }, 'We check what it needs first, so it doesn’t fail later.')),
       h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x'))),
-    list, err, h('div', { class: 'actions' }, hint, start))
+    list, h('h4', { class: 'set-h' }, 'Agent size'), sizePicker(false), err, h('div', { class: 'actions' }, hint, start))
   start.onclick = async () => {
     start.disabled = true
     settings.attach = others.picked()
@@ -2323,15 +2441,14 @@ function onboardView() {
     h('span', { class: 'ob-step' + (i < at ? ' done' : i === at ? ' on' : '') }, h('i', {}, i < at ? '✓' : String(i + 1)), label)]).flat())
   return h('div', { class: 'ob' },
     h('div', { class: 'ob-top' }, h('div', { class: 'ob-brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Drop'), bar || h('span', { class: 'grow' }),
-      step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Have an account? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); startSignIn(); goStep('signin') } }, 'Sign in'))
+      step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Have an account? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); if (CAN_SIGN_IN) startSignIn(); goStep('signin') } }, 'Sign in'))
         : h('a', { class: 'small', href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'Need help?')),
     h('div', { class: 'ob-body' }, ({ welcome: obWelcome, signin: obSignin, ai: obAI })[step]()))
 }
 
 function obWelcome() {
-  track('landing_view')
   const feature = (ic, tone, title, text) => h('div', { class: 'ob-feature card' }, h('div', { class: 'logo t-' + tone }, icon(ic)), h('b', {}, title), h('div', { class: 'small muted' }, text))
-  const go = ev => { ev.preventDefault(); startSignIn(); goStep('signin') }
+  const go = ev => { ev.preventDefault(); if (CAN_SIGN_IN) startSignIn(); goStep('signin') }
   return h('div', { class: 'ob-hero' },
     h('div', { class: 'hero-orb', style: 'width: 110px; height: 110px' }),
     h('h1', {}, 'An assistant with its own computer'),
@@ -2343,7 +2460,7 @@ function obWelcome() {
     h('div', { class: 'row center', style: 'margin-top: 28px' },
       h('button', { class: 'btn ink lg', type: 'button', onclick: go }, 'Create account'),
       h('button', { class: 'btn lg', type: 'button', onclick: go }, 'Sign in')),
-    h('p', { class: 'small muted' }, 'Free AI credit to try it. Ready in about a minute.'))
+    h('p', { class: 'small muted' }, CAN_SIGN_IN ? 'Free AI credit to try it. Ready in about a minute.' : 'Sign in with an API key from your account.'))
 }
 
 function obCard(title, text, ...body) {
@@ -2366,9 +2483,10 @@ function obSignin() {
   }
   els.drawSignin = draw
   draw()
+  const notice = h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, '🔒 You stay signed in on this browser only. Usage analytics are linked to your Drop account (never screenshots, keys or what you ask); turn them off in Settings.')
+  if (!CAN_SIGN_IN) return obCard('Sign in to Drop', 'Paste an API key from your account.', apiKeyForm(), notice)
   return obCard('Sign in to Drop', 'Sign in, or create your account. It takes a few seconds.', box,
-    h('details', { class: 'small', style: 'margin-top: 14px' }, h('summary', { class: 'muted' }, 'Use an API key instead'), apiKeyForm()),
-    h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, '🔒 You stay signed in on this browser only.'))
+    h('details', { class: 'small', style: 'margin-top: 14px' }, h('summary', { class: 'muted' }, 'Use an API key instead'), apiKeyForm()), notice)
 }
 
 // The other way in: a key pasted from the account's key page, or a self-hosted server.
@@ -2447,7 +2565,7 @@ function obAI() {
       own ? checkRow(claudeReady() ? 'y' : 'x', 'Your Claude key', health.claude?.text || 'In your vault as ANTHROPIC_API_KEY',
         claudeReady() ? h('button', { class: 'btn sm ink', type: 'button', disabled: onboarding.busy, onclick: () => start('own') }, 'Use it')
           : h('button', { class: 'btn sm', type: 'button', onclick: async () => { if (await openConnect(CLAUDE)) draw() } }, 'Fix'), !claudeReady()) : null,
-      h('div', { class: 'conn-row card wrap-sm' }, h('div', { class: 'logo t-peach' }, icon('wave')),
+      !usesDrop() ? null : h('div', { class: 'conn-row card wrap-sm' }, h('div', { class: 'logo t-peach' }, icon('wave')),
         h('div', { class: 'grow' }, h('div', { class: 'row' }, h('b', {}, 'Try it free'), h('span', { class: 'tag done' }, 'Free AI credit')),
           h('div', { class: 'small muted' }, 'Claude Haiku · limited, for testing. Add your own key any time.')),
         h('button', { class: 'btn sm' + (own ? '' : ' ink'), type: 'button', disabled: onboarding.busy, onclick: () => start('trial') }, 'Start with free AI credit')),
@@ -2460,8 +2578,8 @@ function obAI() {
   }
   els.obDraw = draw
   loadVault().then(() => { checkStored(CLAUDE); draw() }).catch(e => show('err', 'Could not read your keys: ' + e.message))
-  return obCard('Connect AI', 'Your agent needs an AI to think with. Try it free, or use your own key.', box, status,
-    h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, 'We measure anonymous usage to improve Drop. ',
+  return obCard('Connect AI', 'Your agent needs an AI to think with. Try it free, or use your own key.', box, sizePicker(true), status,
+    h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, 'Usage analytics are linked to your Drop account. ',
       h('a', { href: '#', onclick: ev => { ev.preventDefault(); $('settingsBtn').click() } }, 'Settings › Privacy')))
 }
 
@@ -2523,6 +2641,34 @@ function startTour(i = 0) {
   addEventListener('resize', tourPlace)
 }
 
+// ---------------------------------------------------------------- demo controls
+
+// Only in demo mode: flip the stand-ins' state to see each case without waiting for it.
+function demoControls() {
+  const set = async (change, note) => {
+    await fetch(apiBase() + '/__demo', { method: 'POST', body: JSON.stringify(change) }).catch(() => {})
+    if (change.reset) { localStorage.clear(); sessionStorage.setItem('drop-demo', '1'); return location.replace('./?demo=1') }
+    if ('credit' in change) Object.assign(settings, { aiWarned: false, aiUsedUp: false })
+    machine.checked = 0
+    await Promise.all([loadMachine(), loadAiCredit()])
+    for (const a of agents.values()) a.machineDismissed = a.creditDismissed = false
+    toast('Demo: ' + note)
+    changed()
+  }
+  const btn = (label, change) => h('button', { class: 'btn sm', type: 'button', onclick: () => set(change, label) }, label)
+  const plan = h('select', { 'aria-label': 'Plan', onchange: e => set({ plan: e.target.value }, 'plan is ' + e.target.selectedOptions[0].text) },
+    h('option', { value: 'payg' }, 'Pay as you go'), h('option', { value: 'pro' }, 'Pro'), h('option', { value: 'max' }, 'Max'))
+  const box = h('details', { class: 'demo-box card' }, h('summary', {}, 'Demo controls'),
+    h('div', { class: 'small muted' }, 'Local stand-ins only. Nothing leaves this machine.'),
+    btn('AI credit 80% used', { credit: 20 }), btn('AI credit used up', { credit: 0 }),
+    btn('Machine credit out', { out: true }), btn('Machine credit back', { out: false }),
+    h('label', { class: 'small' }, 'Plan ', plan),
+    h('label', { class: 'small' }, 'Free AI credit ', h('select', { 'aria-label': 'Free AI credit', onchange: e => set({ refuse: e.target.value }, 'free AI credit: ' + e.target.selectedOptions[0].text) },
+      h('option', { value: '' }, 'given'), h('option', { value: 'under_review' }, 'under review'), h('option', { value: 'not_eligible' }, 'not eligible'), h('option', { value: 'personal_only' }, 'team account'))),
+    btn('Reset demo', { reset: true }))
+  document.body.append(box)
+}
+
 // ---------------------------------------------------------------- updates
 
 const APP_VERSION = '1.6.0'
@@ -2562,7 +2708,8 @@ if ('serviceWorker' in navigator) {
   let reloading = false
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading && updateWorker) { reloading = true; location.reload() } })
 }
-if (!LOCAL && store.get(AUTH)?.mode === 'redirect' && store.get(AUTH_RESULT)) { onboardStep = 'signin'; setSignin('waiting'); finishSignIn() }
-loadAiCredit()
+if (CAN_SIGN_IN && store.get(AUTH)?.mode === 'redirect' && store.get(AUTH_RESULT)) { onboardStep = 'signin'; setSignin('waiting'); finishSignIn() }
+if (settings.key && !LOCAL) loadVault().then(loadAiCredit).catch(() => { /* shown where it matters */ })
+if (DEMO) demoControls()
 loadMachine()
 route()

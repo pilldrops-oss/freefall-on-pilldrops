@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -589,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
             ok = True
         elif path == "/ai/key":
             # The user's own Anthropic key, after Drop's free AI credit ran out: the chat uses it at once,
-            # and the brain restarts with it (start.sh runs it in a loop and reads ~/.drop-ai.env).
+            # and the brain restarts with it (start.sh runs it in a loop, records its pid and reads ~/.drop-ai.env).
             key = str(body.get("anthropic_key", ""))
             if not ANTHROPIC_KEY.fullmatch(key):
                 self.reply_json(400, {"error": "that is not an Anthropic API key"})
@@ -601,7 +602,11 @@ class Handler(BaseHTTPRequestHandler):
             os.environ["ANTHROPIC_API_KEY"] = key
             for name in ("DROP_AI_BASE_URL", "FREEFALL_CHAT_MODEL", "FREEFALL_ANTHROPIC_BASE_URL", "FREEFALL_PROVIDER"):
                 os.environ.pop(name, None)
-            subprocess.run(["pkill", "-f", "freefall serve"], check=False)
+            try:
+                with open("/tmp/freefall-brain.pid") as f:
+                    os.kill(int(f.read().strip()), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass  # no brain running: the loop in start.sh starts the next one with the key
             ok = True
         elif path == "/record/start":
             try:

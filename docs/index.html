@@ -409,6 +409,15 @@
   .ai-chip { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 11px; border-radius: 999px; border: 0; background: var(--ok-weak); color: var(--ok); cursor: pointer; white-space: nowrap; }
   .ai-chip.low { background: var(--warn-weak); color: var(--warn); }
   .conn-mini:disabled { opacity: .55; cursor: default; }
+  .size-pick { margin-top: 14px; }
+  .demo-box { position: fixed; left: 12px; bottom: 12px; z-index: 90; padding: 10px 14px; border-radius: 16px; max-width: 230px; display: grid; gap: 6px; font-size: 13px; }
+  .demo-box summary { cursor: pointer; font-weight: 700; }
+  .demo-box[open] { box-shadow: var(--shadow-sm); }
+  @media (max-width: 900px) { .demo-box { top: 64px; bottom: auto; } }
+  .size-row { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 10px; margin-top: 8px; }
+  .size-row .seg button { padding: 6px 8px; font-size: 13px; }
+  .size-est { margin-top: 10px; }
+  .size-line a { font-weight: 600; }
   @media (max-width: 600px) { .conn-row.wrap-sm { flex-wrap: wrap; } .conn-row.wrap-sm .grow { flex: 1 1 calc(100% - 64px); } .conn-row.wrap-sm > .btn { width: 100%; } }
   @media (max-width: 900px) { .agent-alert { margin: 0 12px 8px; } }
   .conn-status { margin-top: 10px; border-radius: 12px; padding: 10px 12px; font-size: 14px; }
@@ -685,7 +694,7 @@
     </select></div>
   <div class="switch"><div><b>Notifications</b><div class="small muted">Tell me when a desktop job finishes while I look elsewhere.</div></div><input type="checkbox" id="setNotify"></div>
   <h4 class="set-h needs-api">Privacy</h4>
-  <div class="switch needs-api"><div><b>Usage analytics</b><div class="small muted">Anonymous events like “task finished”. Never screenshots, keys or what you ask.</div></div><input type="checkbox" id="setAnalytics"></div>
+  <div class="switch needs-api"><div><b>Usage analytics</b><div class="small muted">Linked to your Drop account: events like “task finished”. Never screenshots, keys or what you ask.</div></div><input type="checkbox" id="setAnalytics"></div>
   <div class="switch needs-api"><div><b>Share request text</b><div class="small muted">Send the words of some requests to help improve Drop. Off unless you turn it on.</div></div><input type="checkbox" id="setShareText"></div>
   <div class="actions"><button class="btn danger" type="button" id="signOut">Sign out</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>
 </dialog>

@@ -211,7 +211,11 @@ class Chat:
                         time.sleep(2 * (attempt + 1))
                         continue
                     if r.status_code != 200:
-                        raise RuntimeError(f"model error {r.status_code}: {r.read().decode(errors='replace')[:200]}")
+                        text = r.read().decode(errors="replace")
+                        if r.status_code == 402 and "trial_exhausted" in text:
+                            # Drop's gateway: the free AI credit ran out. The app keys off this marker.
+                            raise RuntimeError("trial_exhausted: your free AI credit is used up; add your own AI key to keep going.")
+                        raise RuntimeError(f"model error {r.status_code}: {text[:200]}")
                     for line in r.iter_lines():
                         if self.cancel.is_set():
                             break

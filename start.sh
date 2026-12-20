@@ -50,10 +50,18 @@ fi
 # Local speech (Whisper and a natural voice) builds and starts in the background.
 pgrep -f "bin/python voice.py" >/dev/null || setsid -f bash panel/voice-setup.sh >/tmp/voice.log 2>&1
 # The control panel on port 8080 (the Preview tab): voice, tasks and status in the browser.
+# One panel and one brain per sandbox: a second start.sh stops here.
+exec 9>/tmp/freefall-start.lock
+flock -n 9 || { echo "start.sh is already running; the panel and the brain are up." >&2; exit 0; }
 (. ./ai-env.sh; setsid -f /opt/freefall/squashfs-root/python/bin/python3 -I panel/panel.py >/tmp/panel.log 2>&1)
 echo "Freefall is ready. Open the Preview tab for the control panel, or run in the Terminal tab: ff \"search the web for PillDrops\""
-# The panel restarts the brain when the user adds their own AI key: each start reads the AI again.
+# The panel restarts the brain when the user adds their own AI key (SIGTERM to the pid in BRAIN_PID):
+# each start reads the AI again. Stopping start.sh stops the brain too.
+BRAIN_PID=/tmp/freefall-brain.pid
+trap 'kill "$(cat "$BRAIN_PID" 2>/dev/null)" 2>/dev/null; exit 0' INT TERM
 while true; do
-  (. ./ai-env.sh; exec freefall serve --host 127.0.0.1 --provider "${FREEFALL_PROVIDER:-anthropic:claude-sonnet-5-5}" --decider local) || true
+  (. ./ai-env.sh; exec freefall serve --host 127.0.0.1 --provider "${FREEFALL_PROVIDER:-anthropic:claude-sonnet-5-5}" --decider local) &
+  echo $! > "$BRAIN_PID"
+  wait $! || true
   sleep 2
 done
