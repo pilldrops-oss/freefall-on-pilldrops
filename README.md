@@ -31,7 +31,9 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 Signing in uses the PillDrops account server (OAuth with PKCE, `docs/auth.html` receives the answer) and creates an API key for that browser, named after it ("Drop · Chrome on Mac"); signing out deletes it. The key stays in that browser and is only sent to the PillDrops API and Drop's service. Sign-in is offered only on drop.pilldrops.com, never on an agent's own page. "Use an API key instead" still works, including for self-hosted servers.
 
-A new agent thinks with `ANTHROPIC_API_KEY` from your vault, or, on free AI credit, with `DROP_AI_TOKEN` through Drop's gateway (`ai-env.sh` picks; your own key wins). When the free AI credit runs out, adding your own key switches the running agent over (`POST /ai/key` on its panel restarts the brain) and the task carries on. Anonymous usage events (no screenshots, keys or request text) go to Drop's service; Settings › Privacy turns them off, and sharing request text is opt-in.
+A new agent thinks with `ANTHROPIC_API_KEY` from your vault, or, on free AI credit, with `DROP_AI_TOKEN` through Drop's gateway (`ai-env.sh` picks; your own key wins). When the free AI credit runs out, adding your own key switches the running agent over (`POST /ai/key` on its panel restarts the brain) and the task carries on. The machine side is separate: the PillDrops plan and balance pay for the agents' computers. A new agent takes the largest size the plan allows (4 vCPU / 8 GB, else 2 vCPU / 4 GB, both with 15 GB of disk, read from `GET /v1/billing`, and retried smaller on a `plan_limit` refusal); if neither fits, the app says the plan doesn't allow this agent size and links to Billing. When the balance runs out (HTTP 402 on create or wake, or an agent dropping off while `/v1/billing` says `out_of_credits`), the agent page, the voice bar, Connections and Settings say the machine credit is used up, with Add credit; the files stay.
+
+Anonymous usage events (no screenshots, keys or request text) go to Drop's service; Settings › Privacy turns them off, and sharing request text is opt-in.
 
 ## The agent's own page
 

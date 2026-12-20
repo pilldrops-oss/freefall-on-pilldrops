@@ -48,7 +48,7 @@ async function api(path, opts = {}, base = apiBase()) {
     const e = body?.error
     const err = new Error((typeof e === 'object' ? e?.message : e) || body?.message || `HTTP ${r.status}`)
     err.status = r.status
-    err.code = typeof e === 'object' ? e?.code : undefined
+    err.code = typeof e === 'object' ? e?.code : body?.code
     throw err
   }
   return body
@@ -350,6 +350,7 @@ class Agent {
     // A sandbox that is still starting answers with an error page, which ends an
     // EventSource for good: try again until the panel is up.
     es.onerror = () => {
+      loadMachine() // a stopped or refused agent may mean the machine credit ran out
       this.connected = false
       changed(this)
       if (es.readyState === EventSource.CLOSED) this.retry()
@@ -667,6 +668,7 @@ async function request(agent, text) {
   agent.typedAt = Date.now()
   try {
     const r = await agent.post('/chat', { text })
+    if (r.status === 402) { machine.out = true; changed(); return }
     if (!r.ok) throw new Error()
   } catch {
     toast(`${agent.name} is not connected yet. Try again in a moment.`, true)
@@ -1014,6 +1016,7 @@ function barState(a) {
     const said = [...a.chat].reverse().find(c => c.role === 'user')
     return { kind: 'working', thinking: true, label: 'Thinking', line: said ? said.text : '', stop: true }
   }
+  if (a && machine.out) return { kind: 'key', label: 'Needs credit', line: 'Machine credit used up. Tap “Add credit”.' }
   if (a && onTrial() && aiCredit.state === 'used_up' && !a.keySwitched) return { kind: 'key', label: 'Needs a key', line: 'Free AI credit used up. Tap “Add my key”.' }
   if (a && !onTrial() && health.claude?.ok === false) return { kind: 'key', label: 'Needs a key', line: 'Claude key rejected. Tap “Fix key”.' }
   const last = a?.chat.at(-1)
@@ -1250,6 +1253,7 @@ $('settingsBtn').onclick = () => {
   $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open drop.pilldrops.com to manage all your agents.`
     : !settings.key ? 'Not signed in.' : settings.keyFrom === 'signin' ? 'You’re signed in on this browser.' : `Signed in with an API key to ${apiBase()}. It’s stored in this browser only.`
   accountRows()
+  loadMachine().then(accountRows)
   $('setAnalytics').checked = settings.analytics !== false
   $('setShareText').checked = !!settings.shareText
   $('setShareText').disabled = settings.analytics === false
@@ -1267,7 +1271,9 @@ function accountRows() {
       h('button', { class: 'btn sm ink', type: 'button', onclick: () => { $('dlgSettings').close(); addOwnKey(view.name === 'agent' ? agents.get(view.id) : null) } }, 'Add my key'))
     : row('AI', isConnected(CLAUDE) ? 'Your own Claude key' : 'Not connected yet', h('a', { class: 'btn sm', href: '#connections', onclick: () => $('dlgSettings').close() }, 'Connections'))
   $('setAccount').replaceChildren(ai,
-    row('Machine', 'Your plan and balance pay for the agents’ computers.', link('Billing ↗', apiBase() + '/dashboard/#/billing', () => track('upgrade_clicked'))),
+    row('Machine', machine.out ? 'Machine credit used up. Add credit to keep your agents running.'
+      : machine.plan ? `${machine.plan}${machine.balance != null ? ` · $${machine.balance.toFixed(2)} left` : ''}` : 'Your plan and balance pay for the agents’ computers.',
+      link(machine.out ? 'Add credit ↗' : 'Billing ↗', billingUrl(), () => track('upgrade_clicked'))),
     ...[settings.keyFrom === 'signin' ? h('p', { class: 'small muted', style: 'margin: 8px 0 0' }, 'Your Drop account also works on pilldrops.com.') : null].filter(Boolean))
 }
 $('setAnalytics').onchange = e => {
@@ -1569,7 +1575,7 @@ function updateAgent() {
   els.aiChip.hidden = !onTrial() || aiCredit.percent == null || !!a.keySwitched
   els.aiChip.textContent = trialBlocked ? 'AI credit used up · Add my key' : `AI credit · ${aiCredit.percent}% left`
   els.aiChip.classList.toggle('low', trialBlocked || aiCredit.percent <= 20)
-  renderAlert(a, a.keySwitched ? 'switched' : trialBlocked && !a.creditDismissed ? 'credit' : !onTrial() && health.claude?.ok === false ? 'key' : '')
+  renderAlert(a, machine.out && !a.machineDismissed ? 'machine' : a.keySwitched ? 'switched' : trialBlocked && !a.creditDismissed ? 'credit' : !onTrial() && health.claude?.ok === false ? 'key' : '')
   renderChat(a)
   if (els.jobsTab === 'jobs') renderJobs(a)
   else renderActivity(a)
@@ -1582,9 +1588,10 @@ function renderAlert(a, kind) {
   if (sig === els.alertSig) return
   els.alertSig = sig
   els.alert.hidden = !kind
-  els.alert.className = 'alert agent-alert' + ({ credit: ' calm', switched: ' good' }[kind] || '')
+  els.alert.className = 'alert agent-alert' + ({ credit: ' calm', machine: ' calm', switched: ' good' }[kind] || '')
   const fix = (label, fn) => LOCAL ? h('span', { class: 'small' }, 'Add your key at drop.pilldrops.com → Connections.') : h('button', { class: 'btn sm ink', type: 'button', onclick: fn }, label)
   els.alert.replaceChildren(...{
+    machine: LOCAL ? machineCard('machine').slice(0, 1) : machineCard('machine', () => { a.machineDismissed = true; changed() }),
     credit: [h('div', { class: 'grow' }, h('b', {}, 'Your free AI credit is used up. '), 'Add your own AI key to keep going. Your agent, its files and this conversation stay.'),
       fix('Add my key', () => addOwnKey(a)), h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { a.creditDismissed = true; changed() } }, 'Not now')],
     switched: [h('div', { class: 'grow' }, h('b', {}, 'Your own key is in. '), 'Your agent uses it from now on.'),
@@ -1946,6 +1953,32 @@ async function loadAiCredit() {
   changed()
 }
 setInterval(loadAiCredit, 60000)
+
+// The machine side: the PillDrops plan and balance that pay for the agents' computers (GET /v1/billing).
+// Out of credit, creates and wakes answer 402, and a running agent is stopped; plan caps answer 400 plan_limit.
+const machine = { out: false, plan: '', balance: null, caps: null, checked: 0 }
+async function loadMachine() {
+  if (LOCAL || !settings.key || Date.now() - machine.checked < 5000) return
+  machine.checked = Date.now()
+  try {
+    const b = await api('/v1/billing')
+    if (!b.enabled) return
+    const wasOut = machine.out
+    Object.assign(machine, { out: !!b.out_of_credits, plan: b.plan?.name || '', balance: b.balance, caps: (b.plans || []).find(p => p.id === b.plan?.id) || null })
+    if (machine.out && !wasOut) track('task_failed', { reason: 'machine_credit' })
+    changed()
+  } catch { /* no billing on this server (self-hosted) */ }
+}
+setInterval(loadMachine, 60000)
+const billingUrl = () => apiBase() + '/dashboard/#/billing'
+// The next step for a machine refusal, as a card's text and buttons: out of credit, or a plan too small.
+function machineCard(kind, dismiss) {
+  const go = h('a', { class: 'btn sm ink', href: billingUrl(), target: '_blank', rel: 'noopener', onclick: () => track('upgrade_clicked') }, kind === 'plan' ? 'Upgrade' : 'Add credit')
+  const later = dismiss ? h('button', { class: 'btn sm ghost', type: 'button', onclick: dismiss }, 'Not now') : null
+  return (kind === 'plan'
+    ? [h('div', { class: 'grow' }, h('b', {}, 'Your plan doesn’t allow this agent size. '), `A Drop agent needs at least 2 vCPU, 4 GB of memory and 15 GB of disk${machine.plan ? `; your ${machine.plan} plan allows less` : ''}.`), go, later]
+    : [h('div', { class: 'grow' }, h('b', {}, 'Your machine credit is used up. '), 'Add credit to keep your agent running. Your files stay.'), go, later]).filter(Boolean)
+}
 function creditUsedUp() {
   aiCredit.state = 'used_up'
   aiCredit.percent = 0
@@ -1959,7 +1992,7 @@ async function getTrial() {
     t = await dropApi('/v1/trial', { method: 'POST' })
   } catch (e) {
     track('trial_refused', { reason: e.code || (e instanceof TypeError ? 'unreachable' : 'error') })
-    throw e
+    throw Object.assign(e, { trial: true })
   }
   await api('/v1/secrets', { method: 'POST', body: JSON.stringify({ name: 'DROP_AI_TOKEN', value: t.token, secret: true }) })
   track('trial_granted')
@@ -2106,6 +2139,7 @@ function connectionsView() {
   els.connBody = h('div', { class: 'conn-body' }, h('div', { class: 'spinner dark' }))
   loadVault().then(() => { for (const c of CONNECTORS) checkStored(c) }).catch(e => toast('Could not read your vault: ' + e.message, true))
   loadAiCredit()
+  loadMachine()
   return h('div', { class: 'page conn-page' },
     h('div', { class: 'page-head' },
       h('div', { class: 'grow' }, h('h1', {}, 'Connections'), h('p', { class: 'muted', style: 'margin: 4px 0 0' }, 'What your agents can use. Saved sealed in your PillDrops vault: agents get them by name, and nobody can read them back.')),
@@ -2114,7 +2148,7 @@ function connectionsView() {
 }
 
 function updateConnections() {
-  const sig = JSON.stringify([vault.loaded, [...vault.names], health, settings.githubLogin, settings.ai, aiCredit])
+  const sig = JSON.stringify([vault.loaded, [...vault.names], health, settings.githubLogin, settings.ai, aiCredit, machine.out])
   if (sig === els.connSig || !vault.loaded) return
   els.connSig = sig
   const tag = c => health[c.id]?.ok === false ? h('span', { class: 'tag stopped' }, 'Not working') : isConnected(c) ? h('span', { class: 'tag done' }, 'Connected') : null
@@ -2131,6 +2165,7 @@ function updateConnections() {
   const known = new Set(CONNECTORS.flatMap(c => [...c.env, ...c.fields.map(f => f[0])]))
   const others = [...vault.names].filter(n => !known.has(n) && !n.startsWith('DROP_AI_')).sort()
   els.connBody.replaceChildren(...[
+    machine.out ? h('div', { class: 'alert calm' }, ...machineCard('machine')) : null,
     needsYou() ? h('div', { class: 'alert' }, h('div', { class: 'grow' }, h('b', {}, '1 thing needs you: '),
       onTrial() ? 'your free AI credit is used up. Add your own key to keep going.' : isConnected(CLAUDE) ? 'Anthropic rejected your Claude key, so agents can’t think.' : 'add a Claude key so agents can think.'),
     h('button', { class: 'btn sm ink', type: 'button', onclick: () => (onTrial() ? addOwnKey() : openConnect(CLAUDE)) }, 'Fix it')) : null,
@@ -2155,6 +2190,7 @@ function updateConnections() {
 
 // ---------------------------------------------------------------- starting an agent
 
+const AGENT_SIZES = [{ vcpu: 4, memory_mb: 8192 }, { vcpu: 2, memory_mb: 4096 }]
 async function createAgent(attach) {
   const create = size => api('/v1/sandboxes', {
     method: 'POST',
@@ -2163,23 +2199,31 @@ async function createAgent(attach) {
       setup: [`git clone --depth 1 ${REPO} pd-repo`], start: 'cd pd-repo && bash start.sh', secret_refs: attach,
     }),
   })
-  // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent.
+  // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent if one fits.
+  await loadMachine()
+  const c = machine.caps
+  const fits = z => !c || ((!c.max_vcpu || z.vcpu <= c.max_vcpu) && (!c.max_mem_mb || z.memory_mb <= c.max_mem_mb) && (!c.max_storage_mb || 15360 <= c.max_storage_mb))
+  const sizes = AGENT_SIZES.filter(fits)
   let sb
-  let vcpu = 4
-  try {
-    sb = await create({ vcpu: 4, memory_mb: 8192 })
-  } catch (e) {
-    if (!/plan/i.test(e.message)) throw e
-    track('plan_limit_hit')
-    vcpu = 2
-    sb = await create({ vcpu: 2, memory_mb: 4096 })
+  for (const [i, size] of sizes.entries()) {
+    try {
+      sb = await create(size)
+      track('agent_create', { vcpu: size.vcpu })
+      break
+    } catch (e) {
+      if (e.status === 402) { machine.out = true; changed(); throw Object.assign(e, { kind: 'machine' }) }
+      if (e.code !== 'plan_limit') throw e
+      track('plan_limit_hit')
+      if (i === sizes.length - 1) throw Object.assign(e, { kind: 'plan' })
+    }
   }
-  track('agent_create', { vcpu })
+  if (!sb) { track('plan_limit_hit'); throw Object.assign(new Error('plan too small'), { kind: 'plan' }) }
   if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
   changed()
   return agents.get(sb.id)
 }
-const startError = e => /credit|balance/i.test(e.message) ? 'Your PillDrops account is out of credit. Add credit in PillDrops Billing, then try again.' : 'Could not start an agent: ' + e.message
+// A start that failed: the machine card for credit or plan refusals, else the error.
+const startError = e => (e.kind ? machineCard(e.kind) : ['Could not start an agent: ' + e.message])
 
 // The keys a new agent gets: Claude, GitHub when connected, and the other vault keys picked.
 function attachList(picked) {
@@ -2252,7 +2296,8 @@ async function newAgent() {
       location.hash = 'agent=' + a.id
     } catch (e) {
       err.hidden = false
-      err.textContent = startError(e)
+      err.className = e.kind ? 'alert calm' : 'conn-status err'
+      err.replaceChildren(...startError(e))
       start.disabled = false
     }
   }
@@ -2383,7 +2428,8 @@ function obAI() {
       onboardStep = null
       location.hash = 'agent=' + a.id
     } catch (e) {
-      show('err', ...trialError(e))
+      if (e.kind) { status.hidden = false; status.className = 'alert calm'; status.replaceChildren(...machineCard(e.kind)) }
+      else show('err', ...(e.trial ? trialError(e) : startError(e)))
     } finally {
       onboarding.busy = false
       draw()
@@ -2518,4 +2564,5 @@ if ('serviceWorker' in navigator) {
 }
 if (!LOCAL && store.get(AUTH)?.mode === 'redirect' && store.get(AUTH_RESULT)) { onboardStep = 'signin'; setSignin('waiting'); finishSignIn() }
 loadAiCredit()
+loadMachine()
 route()
