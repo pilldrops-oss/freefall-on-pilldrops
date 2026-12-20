@@ -54,7 +54,7 @@ class Base(BaseHTTPRequestHandler):
 
     def cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Freefall-Panel, anthropic-version, x-api-key, anthropic-dangerous-direct-browser-access")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Freefall-Panel, anthropic-version, x-api-key, anthropic-dangerous-direct-browser-access, X-Drop-Device")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Expose-Headers", "X-Frame")
 

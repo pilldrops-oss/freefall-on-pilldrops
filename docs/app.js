@@ -270,9 +270,17 @@ async function deleteSignInKey() {
 const EVENTS = 'drop-events'
 const EVENT_MAX = 200
 let eventTimer = null
+const randomId = () => b64url(crypto.getRandomValues(new Uint8Array(12)))
 function deviceId() {
-  if (!settings.device) { settings.device = b64url(crypto.getRandomValues(new Uint8Array(12))); saveSettings() }
+  if (!settings.device) { settings.device = randomId(); saveSettings() }
   return settings.device
+}
+// Sent when asking for free AI credit, for the service's duplicate sign-up check: the analytics device id,
+// or with analytics off a separate random id used only for this. Both are new after sign-out.
+function trialHeaders() {
+  if (DEMO) return {} // the demo's stand-in doesn't check sign-ups (and a running one may not allow the header)
+  if (!analyticsOn() && !settings.checkId) { settings.checkId = randomId(); saveSettings() }
+  return { 'X-Drop-Device': analyticsOn() ? deviceId() : settings.checkId }
 }
 const analyticsOn = () => !LOCAL && !!settings.key && usesDrop() && settings.analytics !== false
 // Keys or tokens someone pasted into a request never leave the browser.
@@ -1969,7 +1977,7 @@ const aiCredit = { state: null, percent: null } // state: none | active | used_u
 async function loadAiCredit() {
   if (LOCAL || !settings.key || !onTrial() || !usesDrop()) return
   try {
-    const t = await dropApi('/v1/trial')
+    const t = await dropApi('/v1/trial', { headers: trialHeaders() })
     Object.assign(aiCredit, { state: t.state, percent: Math.round(t.percent_left) })
   } catch { return }
   if (aiCredit.state === 'used_up') creditUsedUp()
@@ -2020,7 +2028,7 @@ async function getTrial() {
   if (vault.names.has('DROP_AI_TOKEN')) return loadAiCredit() // asking again would replace the token running agents use
   let t
   try {
-    t = await dropApi('/v1/trial', { method: 'POST' })
+    t = await dropApi('/v1/trial', { method: 'POST', headers: trialHeaders() })
   } catch (e) {
     track('trial_refused', { reason: e.code || (e instanceof TypeError ? 'unreachable' : 'error') })
     throw Object.assign(e, { trial: true })
