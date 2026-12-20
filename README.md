@@ -15,7 +15,7 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 
 **https://drop.pilldrops.com** is Drop, by PillDrops: an installable app for all your agents. Install it from Chrome or Edge with **Install app** (or the install icon in the address bar), on Android from the Chrome menu, and on iPhone with Share → Add to Home Screen.
 
-- **A guided start**: the first visit walks you through it: connect your PillDrops account, check the keys your agent needs, test your microphone and pick a voice (while the agent boots in the background), then a short tour of the screen.
+- **A two-step start**: sign in (or create an account), then connect an AI: free AI credit to try it (Claude Haiku, limited, for testing) or your own Claude key. The agent starts straight away, then a short tour of the screen. The microphone is checked the first time you tap it.
 - **Connections**: see what your agents can use and fix it in place. Claude (Anthropic) and GitHub keys are tested before they are saved; stored Claude keys are checked by PillDrops without being read back. OpenAI, OpenRouter, Slack, Vercel, AWS or any other key can be added; all are saved sealed in your PillDrops vault. If an agent reports that the Claude key stopped working, the agent page and Connections say so, with a Fix button. A Claude Pro or Max subscription login is not offered, since Anthropic only allows it inside Claude Code.
 - **Chat first, voice always on**: agents are cards with a live thumbnail on the left; the conversation is in the middle, with each run of steps folded into one "Worked · N steps" card; a floating voice bar at the bottom shows the orb, a waveform, and what it hears, says or is doing (Type and Mute buttons beside it). The live screen and the desktop jobs (up next and done) sit on the right; on a phone the screen is a mini player over the chat.
 - **Talk to it like an assistant**: speaker mode is on by default. The microphone stays open (with echo cancellation), the agent transcribes you with Whisper and answers in a natural Kokoro voice, both running inside the agent with no extra key. Talk over it to interrupt. Replies are short: what it is doing, the result, or what it needs. Say "stop" to stop it, "stop listening" to turn voice off. Until the voice is ready (about a minute after a new agent starts), the browser's voice stands in.
@@ -29,7 +29,9 @@ Run [Freefall](https://github.com/walidboulanouar/freefall), the open-source com
 - **Take control**: open the agent's desktop in a tab to step in yourself (a login, a captcha), then hand back.
 - **Notifications, names, help**: get notified when a task finishes, rename agents, and open **Help** for examples, troubleshooting and support links.
 
-It asks once for a PillDrops API key, which stays in that browser and is only sent to the PillDrops API. A new agent needs `ANTHROPIC_API_KEY` in your PillDrops vault; the app offers to save it there, sealed.
+Signing in uses the PillDrops account server (OAuth with PKCE, `docs/auth.html` receives the answer) and creates an API key for that browser, named after it ("Drop · Chrome on Mac"); signing out deletes it. The key stays in that browser and is only sent to the PillDrops API and Drop's service. Sign-in is offered only on drop.pilldrops.com, never on an agent's own page. "Use an API key instead" still works, including for self-hosted servers.
+
+A new agent thinks with `ANTHROPIC_API_KEY` from your vault, or, on free AI credit, with `DROP_AI_TOKEN` through Drop's gateway (`ai-env.sh` picks; your own key wins). When the free AI credit runs out, adding your own key switches the running agent over (`POST /ai/key` on its panel restarts the brain) and the task carries on. Anonymous usage events (no screenshots, keys or request text) go to Drop's service; Settings › Privacy turns them off, and sharing request text is opt-in.
 
 ## The agent's own page
 

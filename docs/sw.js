@@ -2,7 +2,7 @@
 // up on the next load; the PillDrops API and the agents are never cached.
 // A new worker waits until the app asks it to take over (the "Update" button),
 // so an update never reloads the page in the middle of a task.
-const VERSION = '1.5.0'
+const VERSION = '1.6.0'
 const CACHE = 'freefall-control-' + VERSION
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png']
 
@@ -21,7 +21,9 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const req = e.request
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return
+  const url = new URL(req.url)
+  // auth.html carries a one-time sign-in code: never kept in the cache.
+  if (req.method !== 'GET' || url.origin !== self.location.origin || url.pathname.endsWith('/auth.html')) return
   e.respondWith(
     fetch(req)
       .then(res => {

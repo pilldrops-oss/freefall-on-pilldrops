@@ -54,6 +54,7 @@ BRAIN = ("127.0.0.1", 8765)
 VOICE = "http://127.0.0.1:8770"  # voice.py: Whisper and Kokoro, once voice-setup.sh has built them
 MAX_AUDIO = 20 * 1024 * 1024
 STOP_WORDS = re.compile(r"^(stop|stop it|stop that|cancel|be quiet|quiet|shut up|stop everything)[.!]?$", re.I)
+ANTHROPIC_KEY = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,300}")
 MUTE_WORDS = re.compile(r"^(stop listening|mute|mute yourself|go to sleep)[.!]?$", re.I)
 DISPLAY_ENV = {"DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus-session"}
 
@@ -585,6 +586,22 @@ class Handler(BaseHTTPRequestHandler):
             ok = isinstance(body.get("id"), int) and session.send(f"/stop {body['id']}")
         elif path == "/stop-all":
             session.stop_all()
+            ok = True
+        elif path == "/ai/key":
+            # The user's own Anthropic key, after Drop's free AI credit ran out: the chat uses it at once,
+            # and the brain restarts with it (start.sh runs it in a loop and reads ~/.drop-ai.env).
+            key = str(body.get("anthropic_key", ""))
+            if not ANTHROPIC_KEY.fullmatch(key):
+                self.reply_json(400, {"error": "that is not an Anthropic API key"})
+                return
+            path_env = os.path.expanduser("~/.drop-ai.env")
+            fd = os.open(path_env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(f"export ANTHROPIC_API_KEY={key}\n")
+            os.environ["ANTHROPIC_API_KEY"] = key
+            for name in ("DROP_AI_BASE_URL", "FREEFALL_CHAT_MODEL", "FREEFALL_ANTHROPIC_BASE_URL", "FREEFALL_PROVIDER"):
+                os.environ.pop(name, None)
+            subprocess.run(["pkill", "-f", "freefall serve"], check=False)
             ok = True
         elif path == "/record/start":
             try:

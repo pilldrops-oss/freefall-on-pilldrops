@@ -402,6 +402,14 @@
   .alert { display: flex; align-items: center; gap: 12px; background: var(--bad-weak); color: var(--bad); border-radius: 16px; padding: 12px 16px; font-size: 14px; animation: rise .3s var(--ease) both; }
   .alert b { color: inherit; }
   .agent-alert { margin: 0 28px 8px; }
+  .alert.calm { background: var(--warn-weak); color: var(--text); }
+  .alert.calm b { color: var(--warn); }
+  .alert.good { background: var(--ok-weak); color: var(--text); }
+  .alert.good b { color: var(--ok); }
+  .ai-chip { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 11px; border-radius: 999px; border: 0; background: var(--ok-weak); color: var(--ok); cursor: pointer; white-space: nowrap; }
+  .ai-chip.low { background: var(--warn-weak); color: var(--warn); }
+  .conn-mini:disabled { opacity: .55; cursor: default; }
+  @media (max-width: 600px) { .conn-row.wrap-sm { flex-wrap: wrap; } .conn-row.wrap-sm .grow { flex: 1 1 calc(100% - 64px); } .conn-row.wrap-sm > .btn { width: 100%; } }
   @media (max-width: 900px) { .agent-alert { margin: 0 12px 8px; } }
   .conn-status { margin-top: 10px; border-radius: 12px; padding: 10px 12px; font-size: 14px; }
   .conn-status.ok { background: var(--ok-weak); color: var(--ok); }
@@ -437,6 +445,8 @@
 
   /* Connections page */
   .conn-page { max-width: 920px; }
+  .set-h { margin: 18px 0 2px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .acct-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--border); }
   .conn-body h4 { margin: 22px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
   .conn-body .alert { margin-top: 4px; }
   .conn-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 18px; animation: rise .3s var(--ease) both; }
@@ -619,6 +629,12 @@
       <li>The round button next to the message box shows what it is doing: green is listening, blue is speaking. Tap it to stop speaking, or to turn voice off and on.</li>
       <li>A new agent uses the browser’s basic voice for about a minute, until its own natural voice is ready.</li>
     </ul>
+    <h3>Your account and AI</h3>
+    <ul>
+      <li>You sign in once on this browser. Your Drop account also works on <a href="https://pilldrops.com/dashboard/" target="_blank" rel="noopener">pilldrops.com</a>, where your plan, keys and billing live.</li>
+      <li><b>Free AI credit</b> lets you try Drop with Claude Haiku. It is limited and meant for testing; when it runs out, add your own key and your agent carries on. We charge for the machine and the agent, not for the AI.</li>
+      <li><b>Sign out</b> removes this browser’s key from your account.</li>
+    </ul>
     <h3>GitHub</h3>
     <ul>
       <li>When you start an agent, tick the GitHub key from your PillDrops vault (ticked by default). The agent clones, changes code, pushes and opens pull requests as you, and never deletes or force-pushes unless you ask.</li>
@@ -660,6 +676,7 @@
 <dialog id="dlgSettings">
   <h2>Settings</h2>
   <p class="small muted" id="settingsWho"></p>
+  <div id="setAccount" class="needs-api"></div>
   <div class="switch"><div><b>Speak replies</b><div class="small muted">Read replies aloud.</div></div><input type="checkbox" id="setSpeak"></div>
   <div class="switch"><div><b>Voice</b><div class="small muted">How your agents sound once their natural voice is ready.</div></div>
     <select id="setVoice" style="width:auto">
@@ -667,6 +684,9 @@
       <option value="bf_emma">Emma (British)</option><option value="bm_george">George (British)</option>
     </select></div>
   <div class="switch"><div><b>Notifications</b><div class="small muted">Tell me when a desktop job finishes while I look elsewhere.</div></div><input type="checkbox" id="setNotify"></div>
+  <h4 class="set-h needs-api">Privacy</h4>
+  <div class="switch needs-api"><div><b>Usage analytics</b><div class="small muted">Anonymous events like “task finished”. Never screenshots, keys or what you ask.</div></div><input type="checkbox" id="setAnalytics"></div>
+  <div class="switch needs-api"><div><b>Share request text</b><div class="small muted">Send the words of some requests to help improve Drop. Off unless you turn it on.</div></div><input type="checkbox" id="setShareText"></div>
   <div class="actions"><button class="btn danger" type="button" id="signOut">Sign out</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>
 </dialog>
 

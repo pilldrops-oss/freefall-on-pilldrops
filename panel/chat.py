@@ -20,8 +20,15 @@ import traceback
 
 import httpx
 
-MODEL = os.environ.get("FREEFALL_CHAT_MODEL", "claude-sonnet-5-5")
-API = "https://api.anthropic.com/v1/messages"
+# Read per call: the panel switches them when the user adds their own key (see ai-env.sh).
+def model():
+    return os.environ.get("FREEFALL_CHAT_MODEL", "claude-sonnet-5-5")
+
+
+def api_url():
+    return os.environ.get("DROP_AI_BASE_URL", "https://api.anthropic.com/v1").rstrip("/") + "/messages"
+
+
 WORKDIR = os.path.expanduser("~/work")
 HISTORY_FILE = os.path.expanduser("~/chat.json")
 MAX_MESSAGES = 60
@@ -188,7 +195,7 @@ class Chat:
         if not key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set in this sandbox.")
         body = {
-            "model": MODEL,
+            "model": model(),
             "max_tokens": 4096,
             "system": SYSTEM.replace("{state}", self.state()),
             "tools": TOOLS,
@@ -199,7 +206,7 @@ class Chat:
         blocks, stop, mid = [], None, None
         for attempt in range(3):
             try:
-                with httpx.stream("POST", API, json=body, headers=headers, timeout=httpx.Timeout(120, connect=15)) as r:
+                with httpx.stream("POST", api_url(), json=body, headers=headers, timeout=httpx.Timeout(120, connect=15)) as r:
                     if r.status_code in (429, 500, 529) and attempt < 2:
                         time.sleep(2 * (attempt + 1))
                         continue
@@ -347,7 +354,7 @@ class Chat:
 
     def state(self):
         d = self.desktop.describe()
-        names = sorted(k for k in os.environ if SECRET_NAME.search(k) and k != "ANTHROPIC_API_KEY")
+        names = sorted(k for k in os.environ if SECRET_NAME.search(k) and k not in ("ANTHROPIC_API_KEY", "DROP_AI_TOKEN"))
         if any(os.environ.get(v) for v in GITHUB_VARS):
             if self.github and self.github[1]:
                 gh = f"GitHub: signed in as {self.github[0]} (git and gh are set up)."

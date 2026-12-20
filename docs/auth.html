@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Signing in to Drop</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif; background: #f6f2ec; color: #2b2824; }
+  @media (prefers-color-scheme: dark) { body { background: #1d1b19; color: #f1ece4; } }
+</style>
+</head>
+<body>
+<p>Signing you in…</p>
+<script>
+  // The sign-in answer comes back here. The app, in the window that started it, trades the code for a key:
+  // it alone holds the PKCE verifier. Read from localStorage there, since a popup can lose its opener.
+  const q = new URLSearchParams(location.search)
+  const result = { code: q.get('code'), state: q.get('state'), error: q.get('error') }
+  let pending = null
+  try {
+    pending = JSON.parse(localStorage.getItem('drop-auth'))
+    localStorage.setItem('drop-auth-result', JSON.stringify(result))
+  } catch { /* storage blocked: the app shows the sign-in as failed */ }
+  history.replaceState(null, '', location.pathname) // keep the code out of history
+  if (pending && pending.mode === 'popup') {
+    try { window.opener && window.opener.postMessage('drop-auth-result', location.origin) } catch { /* no opener */ }
+    window.close()
+    // Still open when this window was cut off from Drop by the login page: Drop has the answer anyway.
+    setTimeout(() => { document.querySelector('p').textContent = 'You’re signed in. You can close this window.' }, 800)
+  } else {
+    location.replace('./')
+  }
+</script>
+</body>
+</html>

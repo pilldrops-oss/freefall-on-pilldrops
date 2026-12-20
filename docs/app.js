@@ -33,9 +33,11 @@ function saveSettings() {
   try { localStorage.setItem(STORE, JSON.stringify(settings)) } catch { /* private mode: this session only */ }
 }
 const apiBase = () => (settings.api || 'https://pilldrops.com').replace(/\/+$/, '')
+// Drop's own service: free AI credit and anonymous usage events.
+const dropBase = () => (settings.dropApi || 'https://api.drop.pilldrops.com').replace(/\/+$/, '')
 
-async function api(path, opts = {}) {
-  const r = await fetch(apiBase() + path, {
+async function api(path, opts = {}, base = apiBase()) {
+  const r = await fetch(base + path, {
     ...opts,
     headers: { Authorization: 'Bearer ' + settings.key, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   })
@@ -43,12 +45,15 @@ async function api(path, opts = {}) {
   let body
   try { body = text ? JSON.parse(text) : null } catch { body = { error: text } }
   if (!r.ok) {
-    const err = new Error((body && (body.error || body.message)) || `HTTP ${r.status}`)
+    const e = body?.error
+    const err = new Error((typeof e === 'object' ? e?.message : e) || body?.message || `HTTP ${r.status}`)
     err.status = r.status
+    err.code = typeof e === 'object' ? e?.code : undefined
     throw err
   }
   return body
 }
+const dropApi = (path, opts) => api(path, opts, dropBase())
 
 // ---------------------------------------------------------------- helpers
 
@@ -112,6 +117,170 @@ document.addEventListener('click', e => {
 })
 function closeMenus() { for (const m of document.querySelectorAll('.menu-list')) m.hidden = true }
 
+// ---------------------------------------------------------------- sign-in
+
+// Sign-in is OAuth with PKCE against the PillDrops account server, which mints this browser its own
+// API key. Only drop.pilldrops.com offers it: an agent's preview address also serves code running in
+// that agent, so a key kept there could be read. auth.html receives the answer, in a popup or this tab.
+const AUTH = 'drop-auth' // localStorage: {state, verifier, clientId, redirect, mode} while signing in
+const AUTH_RESULT = 'drop-auth-result' // localStorage: {code, state, error} from auth.html
+const signin = { state: 'idle', error: '' } // idle | waiting | blocked | cancelled | error | done
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const store = {
+  get: k => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)) } catch { /* private mode */ } },
+}
+
+// "Drop · Chrome on Mac": the key's name in the account's key list, so each device can be revoked.
+function deviceName() {
+  const ua = navigator.userAgent
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'browser'
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || isIos ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'this device'
+  return `Drop · ${browser} on ${os}`
+}
+
+function setSignin(state, error = '') {
+  Object.assign(signin, { state, error })
+  if (view.name === 'onboard' && view.id === 'signin') els.drawSignin?.()
+}
+
+// Runs from the click itself, so the popup isn't blocked; phones and the installed app use this tab.
+async function startSignIn(redirect) {
+  const mode = redirect || installed() || matchMedia('(max-width: 900px)').matches ? 'redirect' : 'popup'
+  const win = mode === 'popup' ? window.open('about:blank', 'drop-signin', 'popup,width=480,height=720') : null
+  if (mode === 'popup' && !win) { track('signin_failed', { reason: 'blocked' }); return setSignin('blocked') }
+  track('signin_started', { method: 'oauth' })
+  setSignin('waiting')
+  try {
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)))
+    const state = b64url(crypto.getRandomValues(new Uint8Array(16)))
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))
+    const back = new URL('auth.html', location.href).href
+    // Registering every time is cheap and survives the server forgetting clients on a restart.
+    const r = await fetch(apiBase() + '/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_name: deviceName(), redirect_uris: [back] }) })
+    const reg = await r.json().catch(() => ({}))
+    if (!r.ok || !reg.client_id) throw new Error(reg.error || `the server answered ${r.status}`)
+    store.set(AUTH_RESULT, null)
+    store.set(AUTH, { state, verifier, clientId: reg.client_id, redirect: back, mode })
+    const url = apiBase() + '/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: back, code_challenge: challenge, code_challenge_method: 'S256', state, scope: 'sandbox' })
+    if (win) { win.location.href = url; watchPopup(win) } else location.assign(url)
+  } catch (e) {
+    win?.close()
+    store.set(AUTH, null)
+    track('signin_failed', { reason: 'error' })
+    setSignin('error', 'Could not start signing in: ' + e.message)
+  }
+}
+
+// Closing the window without finishing reads as a cancel. The sign-in stays pending, though: a login
+// page that cuts the popup off from this window (some identity providers do) also makes it look closed,
+// and its answer still arrives through storage.
+function watchPopup(win) {
+  const t = setInterval(() => {
+    if (!win.closed) return
+    clearInterval(t)
+    setTimeout(() => { if (signin.state === 'waiting' && store.get(AUTH)) { track('signin_failed', { reason: 'cancelled' }); setSignin('cancelled') } }, 600)
+  }, 500)
+}
+
+// The answer from auth.html, by message (popup) or storage (popup without an opener, or this tab).
+async function finishSignIn() {
+  const result = store.get(AUTH_RESULT)
+  const pending = store.get(AUTH)
+  if (!result || !pending) return
+  store.set(AUTH_RESULT, null)
+  store.set(AUTH, null)
+  if (result.state !== pending.state) return setSignin('error', 'This sign-in expired. Please try again.')
+  if (result.error) {
+    track('signin_failed', { reason: result.error === 'access_denied' ? 'cancelled' : 'error' })
+    return result.error === 'access_denied' ? setSignin('cancelled') : setSignin('error', 'Sign-in failed: ' + result.error)
+  }
+  try {
+    const r = await fetch(apiBase() + '/oauth/token', {
+      method: 'POST',
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: result.code, client_id: pending.clientId, redirect_uri: pending.redirect, code_verifier: pending.verifier }),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || !j.access_token) throw new Error(j.error_description || j.error || `the server answered ${r.status}`)
+    settings.key = j.access_token
+    settings.keyFrom = 'signin'
+    saveSettings()
+  } catch (e) {
+    track('signin_failed', { reason: 'error' })
+    return setSignin('error', 'Sign-in failed: ' + e.message)
+  }
+  track('signin_done')
+  setSignin('done')
+  await afterSignIn()
+}
+addEventListener('message', ev => { if (ev.origin === location.origin && ev.data === AUTH_RESULT) finishSignIn() })
+addEventListener('storage', ev => { if (ev.key === AUTH_RESULT && ev.newValue) finishSignIn() })
+
+// Signed in, by either way: find the agents, then set up the AI if there are none yet.
+async function afterSignIn() {
+  loadedOnce = false
+  onboardStep = 'ai'
+  try { await loadVault(); await loadAgents() } catch { /* shown on the next step */ }
+  if (agents.size) { settings.onboarded = true; saveSettings(); onboardStep = null }
+  setTimeout(route, 700)
+}
+
+// "M…" as the key list shows it: first 8 and last 4 characters.
+const maskKey = k => (k.length <= 12 ? k : k.slice(0, 8) + '...' + k.slice(-4))
+
+// A key made by signing in belongs to this device: signing out deletes it. A pasted key is left alone.
+async function deleteSignInKey() {
+  if (settings.keyFrom !== 'signin' || !settings.key) return true
+  try {
+    const keys = await api('/v1/keys')
+    const mine = (Array.isArray(keys) ? keys : []).find(k => k.masked_key === maskKey(settings.key))
+    if (mine) await api('/v1/keys/' + mine.id, { method: 'DELETE' })
+    return true
+  } catch { return false }
+}
+
+// ---------------------------------------------------------------- usage events
+
+// Anonymous usage events for Drop's own service: what people do, never screenshots, keys or what
+// they ask (unless they turn on "Share request text"). Kept in this browser until they can be sent.
+const EVENTS = 'drop-events'
+const EVENT_MAX = 200
+let eventTimer = null
+function deviceId() {
+  if (!settings.device) { settings.device = b64url(crypto.getRandomValues(new Uint8Array(12))); saveSettings() }
+  return settings.device
+}
+function track(name, props = {}) {
+  if (LOCAL || settings.analytics === false) return
+  if (name === 'request_text_shared' && !settings.shareText) return
+  const queue = store.get(EVENTS) || []
+  queue.push({ name, ts: new Date().toISOString(), props })
+  store.set(EVENTS, queue.slice(-EVENT_MAX))
+  clearTimeout(eventTimer)
+  eventTimer = setTimeout(flushEvents, 3000)
+}
+// Before sign-in the service takes only these, without a key.
+const PUBLIC_EVENTS = new Set(['landing_view', 'signin_started', 'signin_failed'])
+let flushing = false
+async function flushEvents() {
+  if (flushing || LOCAL || settings.analytics === false) return
+  const queue = store.get(EVENTS) || []
+  const batch = (settings.key ? queue : queue.filter(e => PUBLIC_EVENTS.has(e.name))).slice(0, 50)
+  if (!batch.length) return
+  flushing = true
+  try {
+    const r = await fetch(dropBase() + '/v1/events', {
+      method: 'POST', keepalive: true, body: JSON.stringify({ device: deviceId(), events: batch }),
+      headers: { 'Content-Type': 'application/json', ...(settings.key ? { Authorization: 'Bearer ' + settings.key } : {}) },
+    })
+    // Sent, or refused as invalid (which a retry can't fix): either way they leave the queue.
+    if (r.ok || [400, 413, 422].includes(r.status)) store.set(EVENTS, (store.get(EVENTS) || []).filter(e => !batch.some(b => b.ts === e.ts && b.name === e.name)))
+  } catch { /* offline, or the service is down: kept for the next try */ }
+  flushing = false
+}
+setInterval(flushEvents, 30000)
+addEventListener('pagehide', flushEvents)
+
 // ---------------------------------------------------------------- agents
 
 const agents = new Map() // id -> Agent
@@ -171,7 +340,12 @@ class Agent {
     if (this.closed) return
     this.reset()
     const es = this.es = new EventSource(this.url('/events'))
-    es.onopen = () => { this.connected = true; this.everConnected = true; this.since = nowSec() - 3; checkVoice(this); changed(this) }
+    es.onopen = () => {
+      // First answer from an agent made in the last 10 minutes: how long it took to be ready.
+      const age = (Date.now() - Date.parse(this.info.created_at || 0)) / 1000
+      if (!this.everConnected && age < 600) track('agent_ready', { secs: Math.round(age) })
+      this.connected = true; this.everConnected = true; this.since = nowSec() - 3; checkVoice(this); changed(this)
+    }
     es.onmessage = m => { this.onEvent(JSON.parse(m.data)); changed(this) }
     // A sandbox that is still starting answers with an error page, which ends an
     // EventSource for good: try again until the panel is up.
@@ -283,12 +457,30 @@ class Agent {
         break
       case 'info': if (/^error:/.test(e.text || '')) this.addLog(e.text, 'err'); break
       case 'chat_history': this.chat = e.items.slice(); this.draft = null; break
-      case 'chat_state': this.thinking = e.busy; if (!e.busy) this.draft = null; break
-      case 'chat_user': this.chat.push({ role: 'user', text: e.text }); break
+      case 'chat_state':
+        if (live && e.busy && !this.thinking) this.turnStart = Date.now()
+        if (live && !e.busy && this.thinking && this.turnStart) {
+          track('task_finished', { secs: Math.round((Date.now() - this.turnStart) / 1000), ok: this.chat.at(-1)?.role !== 'error' })
+          this.turnStart = 0
+        }
+        this.thinking = e.busy
+        if (!e.busy) this.draft = null
+        break
+      case 'chat_user':
+        this.chat.push({ role: 'user', text: e.text })
+        if (live) {
+          track('task_started', { via: Date.now() - (this.typedAt || 0) < 8000 ? 'text' : 'voice' })
+          track('request_text_shared', { text: String(e.text).slice(0, 500) })
+        }
+        break
       case 'chat_notice': this.chat.push({ role: 'notice', text: e.text }); break
       case 'chat_error':
-        this.chat.push({ role: 'error', text: e.message })
-        if (live) noteKeyProblem(e.message)
+        this.chat.push({ role: 'error', text: /trial_exhausted/.test(e.message) ? 'Your free AI credit is used up.'
+          : onTrial() && /\b50[23]\b/.test(e.message) ? 'The AI service is unavailable right now. Try again in a moment.' : e.message })
+        if (live) {
+          noteKeyProblem(e.message)
+          track('task_failed', { reason: /trial_exhausted|AI credit/i.test(e.message) ? 'ai_credit' : /\b40[13]\b|api[_ -]?key/i.test(e.message) ? 'key' : 'error' })
+        }
         break
       case 'chat_tool': this.chat.push({ role: 'tool', tid: e.tid, name: e.name, input: e.input }); break
       case 'chat_tool_result': this.chat.push({ role: 'tool_result', tid: e.tid, ok: e.ok, output: e.output }); break
@@ -472,6 +664,7 @@ async function request(agent, text) {
     return changed(agent)
   }
   if (STOP_RE.test(text)) return stopTask(agent)
+  agent.typedAt = Date.now()
   try {
     const r = await agent.post('/chat', { text })
     if (!r.ok) throw new Error()
@@ -821,7 +1014,8 @@ function barState(a) {
     const said = [...a.chat].reverse().find(c => c.role === 'user')
     return { kind: 'working', thinking: true, label: 'Thinking', line: said ? said.text : '', stop: true }
   }
-  if (a && health.claude?.ok === false) return { kind: 'key', label: 'Needs a key', line: 'Claude key rejected. Tap “Fix key”.' }
+  if (a && onTrial() && aiCredit.state === 'used_up' && !a.keySwitched) return { kind: 'key', label: 'Needs a key', line: 'Free AI credit used up. Tap “Add my key”.' }
+  if (a && !onTrial() && health.claude?.ok === false) return { kind: 'key', label: 'Needs a key', line: 'Claude key rejected. Tap “Fix key”.' }
   const last = a?.chat.at(-1)
   if (last?.role === 'assistant' && /\?\s*$/.test(last.text)) return { kind: 'needs', label: 'Needs your answer', line: last.text }
   if (v.key === 'none') return { kind: 'ready', label: 'Ready', line: 'Type a message. Voice needs Chrome, Edge or Safari.' }
@@ -913,14 +1107,14 @@ let view = { name: 'none', id: null }
 let els = {} // elements of the mounted view
 
 function route() {
-  if (!LOCAL && (!settings.key || onboardStep)) return mount({ name: 'onboard', id: settings.key ? onboardStep : onboardStep === 'connect' ? 'connect' : 'welcome' })
+  if (!LOCAL && (!settings.key || onboardStep)) return mount({ name: 'onboard', id: settings.key ? onboardStep : onboardStep === 'signin' ? 'signin' : 'welcome' })
   if (!loadedOnce) { loadAgents(); return mount({ name: 'loading' }) }
   if (location.hash === '#connections' && !LOCAL) return mount({ name: 'connections' })
   const m = location.hash.match(/^#agent=(sb-[\w-]+)$/)
   if (m && agents.has(m[1])) return mount({ name: 'agent', id: m[1] })
   if (m) { location.hash = 'all'; return }
   if (agents.size && !settings.onboarded) { settings.onboarded = true; saveSettings() }
-  if (!agents.size) return settings.onboarded || LOCAL ? mount({ name: 'empty' }) : goStep('keys')
+  if (!agents.size) return settings.onboarded || LOCAL ? mount({ name: 'empty' }) : goStep('ai')
   if (location.hash !== '#all' && agents.size === 1) { location.hash = 'agent=' + agents.keys().next().value; return }
   mount({ name: 'overview' })
 }
@@ -940,7 +1134,7 @@ function mount(v) {
     listenStart()
   }
   // A cross-fade between pages where the browser has it.
-  if (document.startViewTransition && view.name !== 'none' && !document.hidden) document.startViewTransition(swap)
+  if (document.startViewTransition && view.name !== 'none' && !document.hidden) document.startViewTransition(swap).ready.catch(() => { /* skipped by a newer page */ })
   else swap()
 }
 
@@ -1053,11 +1247,39 @@ $('scrim').onclick = closeSidebar
 $('newBtn').onclick = newAgent
 $('helpBtn').onclick = () => $('dlgHelp').showModal()
 $('settingsBtn').onclick = () => {
-  $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open drop.pilldrops.com to manage all your agents.` : settings.key ? `Signed in to ${apiBase()}. Your API key is stored in this browser only.` : 'Not signed in.'
+  $('settingsWho').textContent = LOCAL ? `This page controls agent ${LOCAL} only. Open drop.pilldrops.com to manage all your agents.`
+    : !settings.key ? 'Not signed in.' : settings.keyFrom === 'signin' ? 'You’re signed in on this browser.' : `Signed in with an API key to ${apiBase()}. It’s stored in this browser only.`
+  accountRows()
+  $('setAnalytics').checked = settings.analytics !== false
+  $('setShareText').checked = !!settings.shareText
+  $('setShareText').disabled = settings.analytics === false
   $('setSpeak').checked = settings.speak
   $('setNotify').checked = settings.notify
   $('setVoice').value = settings.voiceName || 'af_heart'
   $('dlgSettings').showModal()
+}
+// What the agents think with, and what pays for their computers: two separate things.
+function accountRows() {
+  const row = (title, line, action) => h('div', { class: 'acct-row' }, h('div', { class: 'grow' }, h('b', {}, title), h('div', { class: 'small muted' }, line)), action)
+  const link = (label, href, fn) => h('a', { class: 'btn sm', href, target: '_blank', rel: 'noopener', onclick: fn }, label)
+  const ai = onTrial()
+    ? row('AI', `Free AI credit (Claude Haiku) · ${aiCredit.state === 'used_up' ? 'used up' : aiCredit.percent != null ? aiCredit.percent + '% left' : 'active'}`,
+      h('button', { class: 'btn sm ink', type: 'button', onclick: () => { $('dlgSettings').close(); addOwnKey(view.name === 'agent' ? agents.get(view.id) : null) } }, 'Add my key'))
+    : row('AI', isConnected(CLAUDE) ? 'Your own Claude key' : 'Not connected yet', h('a', { class: 'btn sm', href: '#connections', onclick: () => $('dlgSettings').close() }, 'Connections'))
+  $('setAccount').replaceChildren(ai,
+    row('Machine', 'Your plan and balance pay for the agents’ computers.', link('Billing ↗', apiBase() + '/dashboard/#/billing', () => track('upgrade_clicked'))),
+    ...[settings.keyFrom === 'signin' ? h('p', { class: 'small muted', style: 'margin: 8px 0 0' }, 'Your Drop account also works on pilldrops.com.') : null].filter(Boolean))
+}
+$('setAnalytics').onchange = e => {
+  settings.analytics = e.target.checked
+  if (!settings.analytics) { settings.shareText = false; $('setShareText').checked = false; store.set(EVENTS, null) }
+  $('setShareText').disabled = !settings.analytics
+  saveSettings()
+}
+$('setShareText').onchange = e => {
+  settings.shareText = e.target.checked
+  saveSettings()
+  track('privacy_text_optin', { on: settings.shareText })
 }
 $('setVoice').onchange = e => { settings.voiceName = e.target.value; saveSettings(); sampleVoice(e.target.value) }
 $('setSpeak').onchange = e => { settings.speak = e.target.checked; saveSettings() }
@@ -1072,10 +1294,17 @@ $('setNotify').onchange = async e => {
   settings.notify = e.target.checked
   saveSettings()
 }
-$('signOut').onclick = () => {
+$('signOut').onclick = async () => {
+  $('signOut').disabled = true
+  await flushEvents()
+  const removed = await deleteSignInKey()
+  $('signOut').disabled = false
+  if (!removed) toast('Signed out. This device’s key couldn’t be removed; delete it on your keys page.', true)
   for (const a of agents.values()) a.close()
   agents.clear()
-  settings = { speak: settings.speak, listen: settings.listen, notify: settings.notify, names: settings.names, attach: settings.attach, voiceName: settings.voiceName }
+  settings = { speak: settings.speak, listen: settings.listen, notify: settings.notify, names: settings.names, attach: settings.attach, voiceName: settings.voiceName, analytics: settings.analytics, shareText: settings.shareText, device: settings.device }
+  Object.assign(aiCredit, { state: null, percent: null })
+  setSignin('idle')
   saveSettings()
   loadedOnce = false
   $('dlgSettings').close()
@@ -1253,6 +1482,7 @@ function agentView() {
   $('mobileActions').replaceChildren(els.stops[1], menu())
   els.name = h('h1', { title: 'Rename', onclick: () => rename(a) })
   els.meta = h('span', { class: 'small muted' })
+  els.aiChip = h('button', { class: 'ai-chip', type: 'button', hidden: true, title: 'Free AI credit. Add your own key for full use.', onclick: () => LOCAL ? toast('Add your own key at drop.pilldrops.com → Connections.') : addOwnKey(a) })
   els.chatBody = h('div', { class: 'chat-scroll' })
   els.alert = h('div', { class: 'alert agent-alert', hidden: true })
 
@@ -1289,7 +1519,7 @@ function agentView() {
   if (settings.tourPending) setTimeout(() => { if (view.id === a.id && !document.querySelector('.tour')) startTour() }, 900)
   els.root = h('div', { class: 'agent' },
     h('div', { class: 'center' },
-      h('div', { class: 'agent-head' }, els.name, els.meta, h('span', { class: 'spacer' }), els.stops[0], menu()),
+      h('div', { class: 'agent-head' }, els.name, els.meta, h('span', { class: 'spacer' }), els.aiChip, els.stops[0], menu()),
       els.alert, els.mini, els.chatBody, vbarBox(input, composer.submit)),
     h('div', { class: 'right', id: 'agentSide' },
       sideTabs,
@@ -1335,18 +1565,34 @@ function updateAgent() {
   const waiting = (a.active ? 1 : 0) + a.queue.length
   els.screenTab.replaceChildren(a.connected && a.screen ? h('span', { class: 'dot' }) : '', a.recording ? 'Screen · Rec' : 'Screen')
   els.jobsTabBtn.textContent = waiting ? `Jobs · ${waiting}` : 'Jobs'
-  const keyBad = health.claude?.ok === false
-  if (els.alert.hidden === keyBad || els.alertText !== health.claude?.text) {
-    els.alertText = health.claude?.text
-    els.alert.hidden = !keyBad
-    els.alert.replaceChildren(h('div', { class: 'grow' }, h('b', {}, 'Can’t reach Claude. '), `Anthropic rejected the key (${health.claude?.text || 'error'}). Your agent can’t answer until it’s fixed.`),
-      LOCAL ? h('span', { class: 'small' }, 'Fix it in drop.pilldrops.com → Connections.')
-        : h('button', { class: 'btn sm ink', type: 'button', onclick: () => openConnect(CLAUDE).then(ok => ok && toast('Saved. Start a new agent to use the new key.')) }, 'Fix key'))
-  }
+  const trialBlocked = onTrial() && aiCredit.state === 'used_up'
+  els.aiChip.hidden = !onTrial() || aiCredit.percent == null || !!a.keySwitched
+  els.aiChip.textContent = trialBlocked ? 'AI credit used up · Add my key' : `AI credit · ${aiCredit.percent}% left`
+  els.aiChip.classList.toggle('low', trialBlocked || aiCredit.percent <= 20)
+  renderAlert(a, a.keySwitched ? 'switched' : trialBlocked && !a.creditDismissed ? 'credit' : !onTrial() && health.claude?.ok === false ? 'key' : '')
   renderChat(a)
   if (els.jobsTab === 'jobs') renderJobs(a)
   else renderActivity(a)
   voiceUi()
+}
+
+// One card over the chat when the AI can't answer: free AI credit used up, or a rejected key.
+function renderAlert(a, kind) {
+  const sig = kind + (health.claude?.text || '')
+  if (sig === els.alertSig) return
+  els.alertSig = sig
+  els.alert.hidden = !kind
+  els.alert.className = 'alert agent-alert' + ({ credit: ' calm', switched: ' good' }[kind] || '')
+  const fix = (label, fn) => LOCAL ? h('span', { class: 'small' }, 'Add your key at drop.pilldrops.com → Connections.') : h('button', { class: 'btn sm ink', type: 'button', onclick: fn }, label)
+  els.alert.replaceChildren(...{
+    credit: [h('div', { class: 'grow' }, h('b', {}, 'Your free AI credit is used up. '), 'Add your own AI key to keep going. Your agent, its files and this conversation stay.'),
+      fix('Add my key', () => addOwnKey(a)), h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { a.creditDismissed = true; changed() } }, 'Not now')],
+    switched: [h('div', { class: 'grow' }, h('b', {}, 'Your own key is in. '), 'Your agent uses it from now on.'),
+      h('button', { class: 'btn sm ink', type: 'button', onclick: () => { a.keySwitched = false; request(a, 'Continue the task where you stopped.'); changed() } }, 'Continue the task'),
+      h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { a.keySwitched = false; changed() } }, 'Not now')],
+    key: [h('div', { class: 'grow' }, h('b', {}, 'Can’t reach Claude. '), `Anthropic rejected the key (${health.claude?.text || 'error'}). Your agent can’t answer until it’s fixed.`),
+      fix('Fix key', () => openConnect(CLAUDE).then(ok => ok && toast('Saved. Start a new agent to use the new key.')))],
+  }[kind] || [])
 }
 
 function toolLabel(item) {
@@ -1677,7 +1923,72 @@ async function loadVault() {
 }
 const isConnected = c => c.env.some(n => vault.names.has(n))
 const claudeReady = () => isConnected(CLAUDE) && health.claude?.ok !== false
-const needsYou = () => !LOCAL && vault.loaded && !claudeReady()
+const onTrial = () => settings.ai === 'trial'
+const aiReady = () => (onTrial() ? vault.names.has('DROP_AI_TOKEN') && aiCredit.state !== 'used_up' : claudeReady())
+const needsYou = () => !LOCAL && vault.loaded && !aiReady()
+
+// Drop's free AI credit: Claude Haiku through Drop's service, for trying it out. Its token sits in the
+// vault as DROP_AI_TOKEN; the agent uses it when it has no Anthropic key of its own (ai-env.sh).
+const aiCredit = { state: null, percent: null } // state: none | active | used_up, from GET /v1/trial
+async function loadAiCredit() {
+  if (LOCAL || !settings.key || !onTrial()) return
+  try {
+    const t = await dropApi('/v1/trial')
+    Object.assign(aiCredit, { state: t.state, percent: Math.round(t.percent_left) })
+  } catch { return }
+  if (aiCredit.state === 'used_up') creditUsedUp()
+  else if (aiCredit.percent <= 20 && !settings.aiWarned) {
+    settings.aiWarned = true
+    saveSettings()
+    track('ai_credit_80')
+    toast(`Your free AI credit is ${100 - aiCredit.percent}% used. Add your own AI key in Connections to keep going after it runs out.`)
+  }
+  changed()
+}
+setInterval(loadAiCredit, 60000)
+function creditUsedUp() {
+  aiCredit.state = 'used_up'
+  aiCredit.percent = 0
+  if (!settings.aiUsedUp) { settings.aiUsedUp = true; saveSettings(); track('ai_credit_used_up') }
+  changed()
+}
+async function getTrial() {
+  if (vault.names.has('DROP_AI_TOKEN')) return loadAiCredit() // asking again would replace the token running agents use
+  let t
+  try {
+    t = await dropApi('/v1/trial', { method: 'POST' })
+  } catch (e) {
+    track('trial_refused', { reason: e.code || (e instanceof TypeError ? 'unreachable' : 'error') })
+    throw e
+  }
+  await api('/v1/secrets', { method: 'POST', body: JSON.stringify({ name: 'DROP_AI_TOKEN', value: t.token, secret: true }) })
+  track('trial_granted')
+  Object.assign(aiCredit, { state: 'active', percent: Math.round(t.percent_left ?? 100) })
+  Object.assign(settings, { aiWarned: false, aiUsedUp: false })
+  await loadVault()
+}
+// What to show when free AI credit can't be had: a sentence, and a link when there is something to do.
+function trialError(e) {
+  if (e.code === 'verify_phone') return [e.message + ' ', h('a', { href: apiBase() + '/dashboard/', target: '_blank', rel: 'noopener' }, 'Verify your phone ↗')]
+  if (e instanceof TypeError) return ['Free AI credit isn’t available right now. Use your own key, or try again later.']
+  return [e.message]
+}
+// The user's own Claude key, after the free AI credit or instead of it. With an agent it also switches
+// that agent over at once, so the conversation carries on.
+async function addOwnKey(agent) {
+  let value = ''
+  const trial = onTrial()
+  if (!await openConnect(CLAUDE, v => { value = v[0] })) return
+  settings.ai = 'own'
+  saveSettings()
+  track('own_key_added', { provider: 'claude', after_trial: trial })
+  if (agent) {
+    const r = agent.connected && value ? await agent.post('/ai/key', { anthropic_key: value }).catch(() => null) : null
+    agent.keySwitched = !!r?.ok
+    if (!r?.ok) toast('Saved. Start a new agent to use your key.', true)
+  }
+  changed()
+}
 
 // PillDrops tries a stored key with its provider; the value never comes back to this page.
 async function checkStored(c) {
@@ -1692,7 +2003,8 @@ const shortError = text => String(text || 'rejected').replace(/^.*?\(HTTP (\d+)\
 
 // An agent reporting that the model key failed marks Claude as not working until a key is saved.
 function noteKeyProblem(message) {
-  if (!/x-api-key|authentication_error|invalid api key|missing_key|\b401\b/i.test(message || '')) return
+  if (/trial_exhausted|free AI credit is used up/i.test(message || '')) return creditUsedUp()
+  if (onTrial() || !/x-api-key|authentication_error|invalid api key|missing_key|\b401\b/i.test(message || '')) return
   health.claude = { ok: false, text: shortError(message) }
   changed()
 }
@@ -1719,7 +2031,7 @@ const logo = c => h('div', { class: 'logo t-' + c.tone }, c.logo)
 
 // Adds or replaces one connection: open the provider, paste, test, save sealed. Resolves true once saved.
 // With no connector it adds any key by name.
-function openConnect(c) {
+function openConnect(c, onSaved) {
   return new Promise(resolve => {
     const custom = !c
     c = c || { id: 'custom', name: 'Any key', logo: '+', tone: 'sand', what: 'A name and a value, saved sealed. Agents get it as an environment variable.', fields: [] }
@@ -1759,8 +2071,10 @@ function openConnect(c) {
         save.disabled = false
         return show('err', 'Could not save it: ' + e.message)
       }
+      onSaved?.(inputs.map(i => i.value.trim()))
       for (const input of inputs) input.value = ''
       if (!custom) health[c.id] = { ok: true, text: note === 'Saved.' ? 'Saved' : note }
+      track('connector_connected', { name: c.id })
       await loadVault().catch(() => {})
       show('ok', `${note} Saved sealed in your vault.`)
       setTimeout(() => d.close('saved'), 1100)
@@ -1791,6 +2105,7 @@ function openConnect(c) {
 function connectionsView() {
   els.connBody = h('div', { class: 'conn-body' }, h('div', { class: 'spinner dark' }))
   loadVault().then(() => { for (const c of CONNECTORS) checkStored(c) }).catch(e => toast('Could not read your vault: ' + e.message, true))
+  loadAiCredit()
   return h('div', { class: 'page conn-page' },
     h('div', { class: 'page-head' },
       h('div', { class: 'grow' }, h('h1', {}, 'Connections'), h('p', { class: 'muted', style: 'margin: 4px 0 0' }, 'What your agents can use. Saved sealed in your PillDrops vault: agents get them by name, and nobody can read them back.')),
@@ -1799,7 +2114,7 @@ function connectionsView() {
 }
 
 function updateConnections() {
-  const sig = JSON.stringify([vault.loaded, [...vault.names], health, settings.githubLogin])
+  const sig = JSON.stringify([vault.loaded, [...vault.names], health, settings.githubLogin, settings.ai, aiCredit])
   if (sig === els.connSig || !vault.loaded) return
   els.connSig = sig
   const tag = c => health[c.id]?.ok === false ? h('span', { class: 'tag stopped' }, 'Not working') : isConnected(c) ? h('span', { class: 'tag done' }, 'Connected') : null
@@ -1807,18 +2122,24 @@ function updateConnections() {
     : c.id === 'github' && isConnected(c) && settings.githubLogin ? `Signed in as @${settings.githubLogin} · can clone, push and open pull requests`
     : health[c.id]?.ok ? health[c.id].text
     : isConnected(c) ? 'In your vault as ' + c.env.filter(n => vault.names.has(n)).join(', ')
+    : c === CLAUDE && onTrial() ? 'For full use: your own key replaces the free AI credit.'
     : c.what
   const big = c => h('div', { class: 'conn-row card' }, logo(c),
     h('div', { class: 'grow' }, h('div', { class: 'row' }, h('b', {}, c.name), tag(c)), h('div', { class: 'small ' + (health[c.id]?.ok === false ? 'bad' : 'muted') }, sub(c))),
     c.check && isConnected(c) ? h('button', { class: 'btn sm', type: 'button', onclick: () => { delete health[c.id]; checkStored(c) } }, 'Test again') : null,
     h('button', { class: 'btn sm' + (isConnected(c) && health[c.id]?.ok !== false ? '' : ' ink'), type: 'button', onclick: () => openConnect(c) }, isConnected(c) ? 'Replace' : 'Connect'))
   const known = new Set(CONNECTORS.flatMap(c => [...c.env, ...c.fields.map(f => f[0])]))
-  const others = [...vault.names].filter(n => !known.has(n)).sort()
+  const others = [...vault.names].filter(n => !known.has(n) && !n.startsWith('DROP_AI_')).sort()
   els.connBody.replaceChildren(...[
     needsYou() ? h('div', { class: 'alert' }, h('div', { class: 'grow' }, h('b', {}, '1 thing needs you: '),
-      isConnected(CLAUDE) ? 'Anthropic rejected your Claude key, so agents can’t think.' : 'add a Claude key so agents can think.'),
-    h('button', { class: 'btn sm ink', type: 'button', onclick: () => openConnect(CLAUDE) }, 'Fix it')) : null,
-    h('h4', {}, 'Needed'), big(CLAUDE),
+      onTrial() ? 'your free AI credit is used up. Add your own key to keep going.' : isConnected(CLAUDE) ? 'Anthropic rejected your Claude key, so agents can’t think.' : 'add a Claude key so agents can think.'),
+    h('button', { class: 'btn sm ink', type: 'button', onclick: () => (onTrial() ? addOwnKey() : openConnect(CLAUDE)) }, 'Fix it')) : null,
+    h('h4', {}, 'AI'),
+    onTrial() ? h('div', { class: 'conn-row card wrap-sm' }, h('div', { class: 'logo t-peach' }, icon('wave')),
+      h('div', { class: 'grow' }, h('div', { class: 'row' }, h('b', {}, 'Free AI credit'), h('span', { class: 'tag ' + (aiReady() ? 'done' : 'stopped') }, aiReady() ? 'In use' : 'Used up')),
+        h('div', { class: 'small muted' }, `Claude Haiku · ${aiCredit.state === 'used_up' ? 'used up' : aiCredit.percent != null ? aiCredit.percent + '% left' : 'active'} · limited, for testing`)),
+      h('button', { class: 'btn sm ink', type: 'button', onclick: () => addOwnKey() }, 'Use my own key')) : null,
+    big(CLAUDE),
     h('h4', {}, 'Code'), big(GITHUB),
     h('h4', {}, 'More you can connect'),
     h('div', { class: 'conn-grid' }, ...CONNECTORS.slice(2).map(c => h('button', { class: 'conn-mini card', type: 'button', onclick: () => openConnect(c) },
@@ -1844,12 +2165,16 @@ async function createAgent(attach) {
   })
   // 4 vCPUs keep the voice quick next to the browser; a smaller plan still gets an agent.
   let sb
+  let vcpu = 4
   try {
     sb = await create({ vcpu: 4, memory_mb: 8192 })
   } catch (e) {
     if (!/plan/i.test(e.message)) throw e
+    track('plan_limit_hit')
+    vcpu = 2
     sb = await create({ vcpu: 2, memory_mb: 4096 })
   }
+  track('agent_create', { vcpu })
   if (!agents.has(sb.id)) agents.set(sb.id, new Agent({ ...sb, template: 'desktop', public_port: PANEL_PORT, created_at: new Date().toISOString() }))
   changed()
   return agents.get(sb.id)
@@ -1858,7 +2183,8 @@ const startError = e => /credit|balance/i.test(e.message) ? 'Your PillDrops acco
 
 // The keys a new agent gets: Claude, GitHub when connected, and the other vault keys picked.
 function attachList(picked) {
-  return [...CLAUDE.env, ...GITHUB.env].filter(n => vault.names.has(n)).concat(picked)
+  const ai = onTrial() ? ['DROP_AI_TOKEN', 'DROP_AI_BASE_URL'] : CLAUDE.env
+  return [...ai, ...GITHUB.env].filter(n => vault.names.has(n)).concat(picked)
 }
 
 // One checklist row: a mark, a title, a line under it, and an action.
@@ -1868,7 +2194,7 @@ const checkRow = (mark, title, line, action, bad) => h('div', { class: 'check-ro
 
 // The vault keys outside Claude and GitHub, as checkboxes remembered between agents.
 function otherKeyPicks() {
-  const names = [...vault.names].filter(n => !CLAUDE.env.includes(n) && !GITHUB.env.includes(n)).sort()
+  const names = [...vault.names].filter(n => !CLAUDE.env.includes(n) && !GITHUB.env.includes(n) && !n.startsWith('DROP_AI_')).sort()
   const boxes = new Map(names.map(n => [n, h('input', { type: 'checkbox', checked: !!settings.attach?.includes(n) })]))
   return {
     row: () => names.length ? checkRow('o', 'Other keys', 'Give only the ones this agent needs.', null)
@@ -1880,7 +2206,10 @@ function otherKeyPicks() {
 
 function keyRows(redraw) {
   const fix = (c, label) => h('button', { class: 'btn sm ' + (c === CLAUDE ? 'ink' : ''), type: 'button', onclick: async () => { if (await openConnect(c)) redraw() } }, label)
+  const credit = aiCredit.state === 'used_up' ? 'Used up: add your own key to keep going' : aiCredit.percent != null ? `${aiCredit.percent}% left` : 'Active'
   return [
+    onTrial() ? checkRow(aiReady() ? 'y' : 'x', 'AI · free AI credit', 'Claude Haiku · ' + credit,
+      h('button', { class: 'btn sm' + (aiReady() ? '' : ' ink'), type: 'button', onclick: async () => { await addOwnKey(); redraw() } }, 'Use my own key'), !aiReady()) :
     checkRow(claudeReady() ? 'y' : 'x', 'Claude',
       !isConnected(CLAUDE) ? 'Missing: no Anthropic key in your vault' : health.claude?.ok === false ? 'Not working: ' + health.claude.text : health.claude?.text || 'In your vault',
       claudeReady() ? null : fix(CLAUDE, isConnected(CLAUDE) ? 'Fix' : 'Connect'), !claudeReady()),
@@ -1897,6 +2226,7 @@ async function newAgent() {
     return toast('Could not read your vault: ' + e.message, true)
   }
   checkStored(CLAUDE)
+  loadAiCredit()
   const others = otherKeyPicks()
   const list = h('div', { class: 'checklist' })
   const hint = h('span', { class: 'small muted grow' })
@@ -1904,8 +2234,8 @@ async function newAgent() {
   const start = h('button', { class: 'btn ink', type: 'button' }, 'Start agent')
   const draw = () => {
     list.replaceChildren(...keyRows(draw), ...[others.row(), others.chips()].filter(Boolean))
-    start.disabled = !claudeReady()
-    hint.textContent = claudeReady() ? 'Ready in about a minute.' : 'Connect Claude to start.'
+    start.disabled = !aiReady()
+    hint.textContent = aiReady() ? 'Ready in about a minute.' : 'Connect an AI to start.'
   }
   const d = h('dialog', { class: 'conn' },
     h('div', { class: 'conn-head' }, h('div', { class: 'hero-orb', style: 'width: 44px; height: 44px; margin: 0' }),
@@ -1935,9 +2265,9 @@ async function newAgent() {
 
 // ---------------------------------------------------------------- onboarding
 
-const STEPS = [['welcome', 'Welcome'], ['connect', 'Connect'], ['keys', 'Keys'], ['voice', 'Voice'], ['start', 'Start']]
+const STEPS = [['signin', 'Sign in'], ['ai', 'Connect AI']]
 let onboardStep = null
-const onboarding = { agent: null, error: '', mic: null, picks: null }
+const onboarding = { busy: false }
 function goStep(step) { onboardStep = step; route() }
 
 function onboardView() {
@@ -1948,13 +2278,15 @@ function onboardView() {
     h('span', { class: 'ob-step' + (i < at ? ' done' : i === at ? ' on' : '') }, h('i', {}, i < at ? '✓' : String(i + 1)), label)]).flat())
   return h('div', { class: 'ob' },
     h('div', { class: 'ob-top' }, h('div', { class: 'ob-brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Drop'), bar || h('span', { class: 'grow' }),
-      step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Already set up? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); goStep('connect') } }, 'Sign in'))
+      step === 'welcome' && !settings.key ? h('span', { class: 'small muted' }, 'Have an account? ', h('a', { href: '#', onclick: ev => { ev.preventDefault(); startSignIn(); goStep('signin') } }, 'Sign in'))
         : h('a', { class: 'small', href: '#', onclick: ev => { ev.preventDefault(); $('dlgHelp').showModal() } }, 'Need help?')),
-    h('div', { class: 'ob-body' }, ({ welcome: obWelcome, connect: obConnect, keys: obKeys, voice: obVoice, start: obStart })[step]()))
+    h('div', { class: 'ob-body' }, ({ welcome: obWelcome, signin: obSignin, ai: obAI })[step]()))
 }
 
 function obWelcome() {
+  track('landing_view')
   const feature = (ic, tone, title, text) => h('div', { class: 'ob-feature card' }, h('div', { class: 'logo t-' + tone }, icon(ic)), h('b', {}, title), h('div', { class: 'small muted' }, text))
+  const go = ev => { ev.preventDefault(); startSignIn(); goStep('signin') }
   return h('div', { class: 'ob-hero' },
     h('div', { class: 'hero-orb', style: 'width: 110px; height: 110px' }),
     h('h1', {}, 'An assistant with its own computer'),
@@ -1964,153 +2296,127 @@ function obWelcome() {
       feature('git', 'peach', 'Works on your repos', 'Clones, fixes, runs tests and opens pull requests for you.'),
       feature('screen', 'violet', 'Uses a real desktop', 'Browses and clicks on its own screen. Record it or take over.')),
     h('div', { class: 'row center', style: 'margin-top: 28px' },
-      h('button', { class: 'btn ink lg', type: 'button', onclick: () => goStep(settings.key ? 'keys' : 'connect') }, 'Get started'),
-      h('span', { class: 'small muted' }, 'Takes about 2 minutes')))
+      h('button', { class: 'btn ink lg', type: 'button', onclick: go }, 'Create account'),
+      h('button', { class: 'btn lg', type: 'button', onclick: go }, 'Sign in')),
+    h('p', { class: 'small muted' }, 'Free AI credit to try it. Ready in about a minute.'))
 }
 
 function obCard(title, text, ...body) {
   return h('div', { class: 'ob-card card' }, h('h2', {}, title), h('p', { class: 'muted' }, text), ...body)
 }
 
-function obConnect() {
-  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste your PillDrops API key', 'aria-label': 'PillDrops API key', spellcheck: false })
-  const apiUrl = h('input', { type: 'url', placeholder: 'https://pilldrops.com', value: settings.api || '', 'aria-label': 'API URL' })
+function obSignin() {
+  const box = h('div')
+  const draw = () => {
+    const s = signin.state
+    const line = { idle: '', waiting: 'Finish signing in in the window that opened.', blocked: 'Your browser blocked the sign-in window.', cancelled: 'No problem. Sign in whenever you’re ready.', error: signin.error, done: 'You’re signed in.' }[s]
+    const kind = { waiting: 'wait', done: 'ok', error: 'err', blocked: 'err' }[s] || ''
+    box.replaceChildren(...[
+      line ? h('div', { class: 'conn-status ' + kind }, line) : null,
+      h('div', { class: 'actions' },
+        s === 'waiting' ? h('a', { class: 'small grow', href: '#', onclick: ev => { ev.preventDefault(); startSignIn(true) } }, 'Use this tab instead') : h('span', { class: 'grow' }),
+        s === 'done' ? null
+          : s === 'waiting' ? h('button', { class: 'btn ink', type: 'button', disabled: true }, h('span', { class: 'spinner' }), 'Waiting…')
+          : h('button', { class: 'btn ink', type: 'button', onclick: () => startSignIn(s === 'blocked') }, s === 'blocked' ? 'Sign in in this tab' : s === 'idle' ? 'Sign in' : 'Try again'))].filter(Boolean))
+  }
+  els.drawSignin = draw
+  draw()
+  return obCard('Sign in to Drop', 'Sign in, or create your account. It takes a few seconds.', box,
+    h('details', { class: 'small', style: 'margin-top: 14px' }, h('summary', { class: 'muted' }, 'Use an API key instead'), apiKeyForm()),
+    h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, '🔒 You stay signed in on this browser only.'))
+}
+
+// The other way in: a key pasted from the account's key page, or a self-hosted server.
+function apiKeyForm() {
+  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste your API key', 'aria-label': 'API key', spellcheck: false })
+  const apiUrl = h('input', { type: 'url', placeholder: 'https://pilldrops.com', value: settings.api || '', 'aria-label': 'Server URL' })
   const status = h('div', { class: 'conn-status', hidden: true })
-  const go = h('button', { class: 'btn ink', type: 'submit' }, 'Continue')
+  const go = h('button', { class: 'btn', type: 'submit' }, 'Continue')
   const show = (kind, text) => { status.hidden = false; status.className = 'conn-status ' + kind; status.textContent = text }
-  if (settings.key) show('ok', 'Connected to PillDrops.')
-  return h('form', { onsubmit: async ev => {
+  return h('form', { style: 'margin-top: 10px', onsubmit: async ev => {
     ev.preventDefault()
-    if (settings.key && !key.value.trim()) return goStep('keys')
-    if (!key.value.trim()) return show('err', 'Paste your PillDrops API key first.')
+    if (!key.value.trim()) return show('err', 'Paste your API key first.')
     const before = { ...settings }
     settings.key = key.value.trim()
+    settings.keyFrom = 'key'
     settings.api = apiUrl.value.trim() || undefined
     go.disabled = true
-    show('wait', 'Checking with PillDrops…')
+    track('signin_started', { method: 'key' })
+    show('wait', 'Checking the key…')
     try {
       await api('/v1/sandboxes')
-      await loadVault()
     } catch (e) {
       settings = before
       go.disabled = false
-      return show('err', e.status === 401 ? 'PillDrops did not accept that key. Copy it again from the keys page.' : 'Could not reach PillDrops: ' + e.message)
+      track('signin_failed', { reason: e.status === 401 ? 'rejected' : 'error' })
+      return show('err', e.status === 401 ? 'That key was not accepted. Copy it again from your keys page.' : 'Could not reach the server: ' + e.message)
     }
     saveSettings()
-    loadedOnce = false
-    await loadAgents()
-    show('ok', `Connected · ${vault.names.size} key${vault.names.size === 1 ? '' : 's'} found in your vault`)
-    setTimeout(() => {
-      if (!agents.size) return goStep('keys')
-      settings.onboarded = true
+    track('signin_done')
+    show('ok', 'Signed in.')
+    afterSignIn()
+  } },
+    h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '1'), h('span', { class: 'grow' }, 'Create a key on your keys page'), h('a', { class: 'btn sm', href: apiBase() + '/dashboard/#/keys', target: '_blank', rel: 'noopener' }, 'Open ↗')),
+    h('div', { class: 'conn-step top' }, h('span', { class: 'n' }, '2'), h('div', { class: 'grow' }, key, status,
+      h('label', { class: 'field', style: 'margin-top: 10px' }, 'Server (self-hosted only)'), apiUrl)),
+    h('div', { class: 'actions' }, h('span', { class: 'grow' }), go))
+}
+
+// Step 2: what the agent thinks with. Free AI credit to try it, or the user's own key.
+function obAI() {
+  const box = h('div', {}, h('div', { class: 'spinner dark' }))
+  const status = h('div', { class: 'conn-status', hidden: true })
+  const show = (kind, ...text) => { status.hidden = !kind; status.className = 'conn-status ' + kind; status.replaceChildren(...text) }
+  const start = async kind => {
+    if (onboarding.busy) return
+    onboarding.busy = true
+    draw()
+    try {
+      if (kind === 'trial') { show('wait', 'Getting your free AI credit…'); await getTrial() }
+      settings.ai = kind
+      saveSettings()
+      track('ai_choice', { kind, provider: 'claude' })
+      show('wait', 'Starting your agent… it’s ready in about a minute.')
+      const a = await createAgent(attachList([]))
+      Object.assign(settings, { onboarded: true, tourPending: true })
       saveSettings()
       onboardStep = null
-      route()
-    }, 900)
-  } }, obCard('Connect your PillDrops account', 'Your agents run in your PillDrops account. This app needs a key to start and manage them.',
-    h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '1'), h('span', { class: 'grow' }, 'Open the API keys page in PillDrops'), h('a', { class: 'btn sm', href: 'https://pilldrops.com/dashboard/#/keys', target: '_blank', rel: 'noopener' }, 'Open PillDrops ↗')),
-    h('div', { class: 'conn-step' }, h('span', { class: 'n' }, '2'), h('span', { class: 'grow' }, 'Create a key and copy it ', h('span', { class: 'muted' }, '(name it “Drop”)'))),
-    h('div', { class: 'conn-step top' }, h('span', { class: 'n' }, '3'), h('div', { class: 'grow' }, h('div', { class: 'small', style: 'margin-bottom: 8px' }, 'Paste it here'), key, status,
-      h('details', { class: 'small', style: 'margin-top: 10px' }, h('summary', { class: 'muted' }, 'Self-hosted PillDrops'), h('label', { class: 'field' }, 'API URL'), apiUrl))),
-    h('div', { class: 'actions' }, h('span', { class: 'small muted grow' }, '🔒 The key stays in this browser and is only sent to PillDrops.'),
-      h('button', { class: 'btn ghost', type: 'button', onclick: () => goStep('welcome') }, 'Back'), go)))
-}
-
-function obKeys() {
-  const list = h('div', { class: 'checklist' })
-  const go = h('button', { class: 'btn ink', type: 'button' }, 'Continue')
-  const err = h('div', { class: 'conn-status err', hidden: true })
-  const draw = () => {
-    onboarding.picks = onboarding.picks || (vault.loaded ? otherKeyPicks() : null)
-    list.replaceChildren(...(vault.loaded ? [...keyRows(draw), ...[onboarding.picks.row(), onboarding.picks.chips()].filter(Boolean)] : [h('div', { class: 'spinner dark' })]))
-    go.disabled = !claudeReady()
-  }
-  els.obDraw = draw
-  loadVault().then(() => { checkStored(CLAUDE); draw() }).catch(e => { err.hidden = false; err.textContent = 'Could not read your vault: ' + e.message })
-  go.onclick = () => {
-    if (!claudeReady()) return
-    settings.attach = onboarding.picks.picked()
-    saveSettings()
-    // Start it now, so it boots while you check your voice.
-    onboarding.error = ''
-    onboarding.agent = null
-    createAgent(attachList(onboarding.picks.picked()))
-      .then(a => { onboarding.agent = a })
-      .catch(e => { onboarding.error = startError(e) })
-    goStep('voice')
-  }
-  draw()
-  return obCard('What your agent can use', 'From your PillDrops vault. The agent gets these by name; the values never pass through this app.',
-    list, err,
-    h('div', { class: 'actions' }, h('a', { class: 'small grow', href: '#connections', onclick: () => { settings.onboarded = true; saveSettings(); onboardStep = null } }, 'More connections'),
-      h('button', { class: 'btn ghost', type: 'button', onclick: () => goStep('connect') }, 'Back'), go))
-}
-
-function stopMicTest() {
-  const m = onboarding.mic
-  onboarding.mic = null
-  if (m) { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); cancelAnimationFrame(m.raf); m.rec?.abort() }
-}
-
-function obVoice() {
-  const meter = h('div', { class: 'ob-meter' }, ...Array.from({ length: 9 }, () => h('i')))
-  const heard = h('div', { class: 'ob-heard' })
-  const status = h('div', { class: 'conn-status', hidden: true })
-  const orb = h('button', { class: 'ob-orb', type: 'button', title: 'Test my microphone' }, icon('mic'))
-  const show = (kind, text) => { status.hidden = false; status.className = 'conn-status ' + kind; status.textContent = text }
-  const test = async () => {
-    if (onboarding.mic) return
-    voice.unlocked = true
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-      const ctx = new AudioContext()
-      const an = ctx.createAnalyser()
-      an.fftSize = 512
-      ctx.createMediaStreamSource(stream).connect(an)
-      const buf = new Float32Array(an.fftSize)
-      let loudFor = 0
-      const m = onboarding.mic = { stream, ctx }
-      const tick = () => {
-        an.getFloatTimeDomainData(buf)
-        const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length)
-        meter.style.setProperty('--lvl', Math.min(1, rms * 12).toFixed(2))
-        loudFor = rms > 0.03 ? loudFor + 1 : Math.max(0, loudFor - 1)
-        if (loudFor > 20 && !m.ok) { m.ok = true; show('ok', 'Heard you clearly.') }
-        m.raf = requestAnimationFrame(tick)
-      }
-      tick()
-      if (Recognition) {
-        const rec = m.rec = new Recognition()
-        rec.lang = navigator.language || 'en-US'
-        rec.interimResults = true
-        rec.continuous = true
-        rec.onresult = ev => { heard.textContent = '“' + [...ev.results].map(r => r[0].transcript).join(' ').trim() + '”' }
-        rec.onerror = () => {}
-        try { rec.start() } catch { /* already running */ }
-      }
-      orb.classList.add('on')
-      show('wait', 'Say: “Hi, can you hear me?”')
-    } catch {
-      show('err', 'The microphone is blocked. Allow it for this site in the address bar, or type instead.')
+      location.hash = 'agent=' + a.id
+    } catch (e) {
+      show('err', ...trialError(e))
+    } finally {
+      onboarding.busy = false
+      draw()
     }
   }
-  orb.onclick = test
-  const voices = [['af_heart', 'Heart'], ['af_bella', 'Bella'], ['am_michael', 'Michael'], ['bf_emma', 'Emma (UK)'], ['bm_george', 'George (UK)']]
-  const chips = h('div', { class: 'ob-voices' }, ...voices.map(([id, label]) => h('button', { type: 'button', class: 'ob-voice' + ((settings.voiceName || 'af_heart') === id ? ' on' : ''), onclick: ev => {
-    settings.voiceName = id
-    saveSettings()
-    for (const b of chips.children) b.classList.toggle('on', b === ev.currentTarget)
-    sampleVoice(id)
-  } }, icon('speaker'), label)))
-  els.obAgentLine = h('div', { class: 'ob-agent-line' })
-  const leave = next => { stopMicTest(); goStep(next) }
-  return obCard('Let’s check your voice', 'Tap the orb and allow the microphone, then say something. You can talk to your agent like this all the time.',
-    h('div', { class: 'ob-voice-test' }, orb, meter, heard, status),
-    h('div', { class: 'small muted', style: 'margin: 6px 0 10px; text-align: center' }, 'Pick how it sounds'), chips,
-    els.obAgentLine,
-    h('div', { class: 'actions' }, h('a', { class: 'small grow', href: '#', onclick: ev => { ev.preventDefault(); settings.listen = false; voice.want = false; saveSettings(); leave('start') } }, 'I’ll type instead'),
-      h('button', { class: 'btn ghost', type: 'button', onclick: () => leave('keys') }, 'Back'),
-      h('button', { class: 'btn ink', type: 'button', onclick: () => { settings.listen = true; voice.want = true; saveSettings(); leave('start') } }, 'Continue')))
+  let sig = ''
+  const draw = () => {
+    if (!vault.loaded) return
+    const now = JSON.stringify([[...vault.names], health.claude, onboarding.busy])
+    if (now === sig) return
+    sig = now
+    const own = isConnected(CLAUDE)
+    const soon = name => h('button', { class: 'conn-mini card', type: 'button', disabled: true }, h('div', { class: 'logo t-sand' }, name.slice(0, 2).toUpperCase()), h('div', { class: 'grow' }, h('b', {}, name)), h('span', { class: 'go' }, 'Soon'))
+    box.replaceChildren(...[
+      own ? checkRow(claudeReady() ? 'y' : 'x', 'Your Claude key', health.claude?.text || 'In your vault as ANTHROPIC_API_KEY',
+        claudeReady() ? h('button', { class: 'btn sm ink', type: 'button', disabled: onboarding.busy, onclick: () => start('own') }, 'Use it')
+          : h('button', { class: 'btn sm', type: 'button', onclick: async () => { if (await openConnect(CLAUDE)) draw() } }, 'Fix'), !claudeReady()) : null,
+      h('div', { class: 'conn-row card wrap-sm' }, h('div', { class: 'logo t-peach' }, icon('wave')),
+        h('div', { class: 'grow' }, h('div', { class: 'row' }, h('b', {}, 'Try it free'), h('span', { class: 'tag done' }, 'Free AI credit')),
+          h('div', { class: 'small muted' }, 'Claude Haiku · limited, for testing. Add your own key any time.')),
+        h('button', { class: 'btn sm' + (own ? '' : ' ink'), type: 'button', disabled: onboarding.busy, onclick: () => start('trial') }, 'Start with free AI credit')),
+      h('h4', {}, 'Or use your own key for full use'),
+      h('div', { class: 'conn-grid' },
+        h('button', { class: 'conn-mini card', type: 'button', disabled: onboarding.busy, onclick: async () => { if (await openConnect(CLAUDE)) start('own') } },
+          logo(CLAUDE), h('div', { class: 'grow' }, h('b', {}, 'Claude'), h('div', { class: 'small muted' }, 'Recommended')), h('span', { class: 'go' + (own ? ' on' : '') }, own ? 'Connected' : 'Connect')),
+        ...['OpenAI', 'Gemini', 'DeepSeek', 'OpenRouter'].map(soon)),
+      h('p', { class: 'small muted', style: 'margin: 10px 0 0' }, 'Uses an API key, not a ChatGPT or Claude subscription login. We charge for the machine and the agent, not for the AI.')].filter(Boolean))
+  }
+  els.obDraw = draw
+  loadVault().then(() => { checkStored(CLAUDE); draw() }).catch(e => show('err', 'Could not read your keys: ' + e.message))
+  return obCard('Connect AI', 'Your agent needs an AI to think with. Try it free, or use your own key.', box, status,
+    h('p', { class: 'small muted', style: 'margin: 14px 0 0' }, 'We measure anonymous usage to improve Drop. ',
+      h('a', { href: '#', onclick: ev => { ev.preventDefault(); $('settingsBtn').click() } }, 'Settings › Privacy')))
 }
 
 // A voice sample, recorded from the agents' own voice (Kokoro), so it plays before any agent is up.
@@ -2121,61 +2427,9 @@ function sampleVoice(id) {
   samplePlaying.play().catch(() => {})
 }
 
-function obStart() {
-  els.obList = h('div', { class: 'checklist' })
-  els.obFill = h('div', { class: 'ob-fill' })
-  els.obErr = h('div', { class: 'conn-status err', hidden: true })
-  els.obOpen = h('button', { class: 'btn ink', type: 'button', onclick: () => {
-    const a = onboarding.agent
-    if (!a) return
-    settings.onboarded = true
-    settings.tourPending = true
-    saveSettings()
-    onboardStep = null
-    location.hash = 'agent=' + a.id
-  } }, 'Open my agent')
-  els.obRetry = h('button', { class: 'btn', type: 'button', hidden: true, onclick: () => goStep('keys') }, 'Back to keys')
-  return h('div', { class: 'ob-start' },
-    h('div', { class: 'ob-card card' },
-      h('div', { class: 'row', style: 'gap: 16px; flex-wrap: nowrap' }, h('div', { class: 'hero-orb', style: 'width: 56px; height: 56px; margin: 0' }),
-        h('div', {}, els.obTitle = h('h2', { style: 'margin: 0' }, 'Starting your agent'), els.obSub = h('div', { class: 'muted' }, 'Ready in about a minute. You can leave; it keeps going.'))),
-      h('div', { class: 'ob-bar' }, els.obFill), els.obList, els.obErr,
-      h('div', { class: 'actions' }, h('span', { class: 'grow' }), els.obRetry, els.obOpen)),
-    h('div', { class: 'ob-side' },
-      h('div', { class: 'card pad' }, h('b', {}, 'While you wait, things to say'),
-        ...['“How many open pull requests are on my repo?”', '“Fix the failing test and open a pull request.”', '“Open the news and read me the top story.”'].map(t => h('div', { class: 'ob-say' }, t))),
-      h('div', { class: 'ob-install install-btn', hidden: !canInstall() }, h('div', { class: 'grow' }, h('b', {}, 'Install the app'), h('div', { class: 'small' }, 'Open it from your dock or home screen.')),
-        h('button', { class: 'btn sm', type: 'button', onclick: install }, 'Install'))))
-}
-
 function updateOnboard() {
-  if (els.obDraw && view.id === 'keys') els.obDraw()
-  const a = onboarding.agent
-  if (view.id === 'voice' && els.obAgentLine) {
-    els.obAgentLine.textContent = onboarding.error || (a ? (a.connected ? 'Your agent is up. Finishing its voice…' : 'Your agent is starting in the background…') : 'Starting your agent in the background…')
-    els.obAgentLine.classList.toggle('bad', !!onboarding.error)
-  }
-  if (view.id !== 'start' || !els.obList) return
-  const steps = [['Computer started', !!a], ['Assistant installed', !!a?.connected], ['Natural voice ready', !!a?.voiceReady]]
-  const done = steps.filter(([, d]) => d).length
-  els.obFill.style.width = Math.max(8, done / steps.length * 100) + '%'
-  if (done === steps.length) { els.obTitle.textContent = 'Your agent is ready'; els.obSub.textContent = 'Open it and just talk.' }
-  const sig = JSON.stringify([steps, onboarding.error])
-  if (sig === els.obSig) return
-  els.obSig = sig
-  els.obList.replaceChildren(...steps.map(([label, d], i) => checkRow(d ? 'y' : steps.slice(0, i).every(([, x]) => x) && !onboarding.error ? 'now' : 'o', label, '', null)))
-  els.obErr.hidden = !onboarding.error
-  els.obErr.textContent = onboarding.error
-  els.obRetry.hidden = !onboarding.error
-  els.obOpen.disabled = !a
+  if (view.id === 'ai' && els.obDraw && !onboarding.busy) els.obDraw()
 }
-
-// The agent's own voice service is polled while onboarding, since no agent page is open yet.
-setInterval(async () => {
-  const a = onboarding.agent
-  if (view.name !== 'onboard' || !a?.base || a.voiceReady) return
-  try { a.voiceReady = !!(await (await fetch(a.url('/voice/status'))).json()).ready } catch { /* not up yet */ }
-}, 4000)
 
 // ---------------------------------------------------------------- first-use tour
 
@@ -2225,7 +2479,7 @@ function startTour(i = 0) {
 
 // ---------------------------------------------------------------- updates
 
-const APP_VERSION = '1.5.0'
+const APP_VERSION = '1.6.0'
 let updateWorker = null
 
 function updateBanner(worker) {
@@ -2262,4 +2516,6 @@ if ('serviceWorker' in navigator) {
   let reloading = false
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading && updateWorker) { reloading = true; location.reload() } })
 }
+if (!LOCAL && store.get(AUTH)?.mode === 'redirect' && store.get(AUTH_RESULT)) { onboardStep = 'signin'; setSignin('waiting'); finishSignIn() }
+loadAiCredit()
 route()
