@@ -28,6 +28,7 @@ MAX_MESSAGES = 60
 MAX_STEPS = 25
 OUTPUT_LIMIT = 12000
 GITHUB_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN", "GIT_TOKEN")
+STALE_THINKING = "bound to a different conversation"  # the API's words when what came before a thinking block changed
 SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL)", re.I)
 
 TOOLS = [
@@ -86,7 +87,10 @@ How to work:
 - The user has allowed you to act without asking first, including git push and opening pull requests. Still never delete repositories, branches or files you did not create, and never force-push, unless the user asks for exactly that.
 - Work in ~/work. Clone repositories there. After changing code, run its tests when it has them.
 
-{state}"""
+Some messages end with a note that starts "[State of this computer, not from the user]": the time, the desktop, GitHub and the credentials. The newest note about each is the one that holds. Never mention these notes."""
+
+# Claude signs its thinking against everything before it, so what changes goes in the messages, never the system prompt.
+STATE = "[State of this computer, not from the user]\n"
 
 
 class Chat:
@@ -187,10 +191,11 @@ class Chat:
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set in this sandbox.")
+        self.add_state()
         body = {
             "model": MODEL,
             "max_tokens": 4096,
-            "system": SYSTEM.replace("{state}", self.state()),
+            "system": SYSTEM,
             "tools": TOOLS,
             "messages": self.for_model(),
             "stream": True,
@@ -204,7 +209,12 @@ class Chat:
                         time.sleep(2 * (attempt + 1))
                         continue
                     if r.status_code != 200:
-                        raise RuntimeError(f"model error {r.status_code}: {r.read().decode(errors='replace')[:200]}")
+                        text = r.read().decode(errors="replace")
+                        if r.status_code == 400 and STALE_THINKING in text and attempt < 2 and self.drop_thinking():
+                            print(f"chat: dropped stale thinking: {text}", flush=True)
+                            body["messages"] = self.for_model()
+                            continue
+                        raise RuntimeError(f"model error {r.status_code}: {text[:200]}")
                     for line in r.iter_lines():
                         if self.cancel.is_set():
                             break
@@ -345,8 +355,12 @@ class Chat:
 
     # ------------------------------------------------------------ context
 
-    def state(self):
-        d = self.desktop.describe()
+    def now(self):
+        """The part of the state that changes all the time."""
+        return f"- Time: {time.strftime('%A %d %B %Y, %H:%M UTC', time.gmtime())}\n- Desktop: {self.desktop.describe()}\n"
+
+    def setup(self):
+        """The part of the state that rarely changes."""
         names = sorted(k for k in os.environ if SECRET_NAME.search(k) and k != "ANTHROPIC_API_KEY")
         if any(os.environ.get(v) for v in GITHUB_VARS):
             if self.github and self.github[1]:
@@ -356,13 +370,31 @@ class Chat:
         else:
             gh = "GitHub: no token is attached to this sandbox, so private repositories and pushes will fail. Public repositories can still be cloned."
         return (
-            "Right now:\n"
-            f"- Time: {time.strftime('%A %d %B %Y, %H:%M UTC', time.gmtime())}\n"
-            f"- Desktop: {d}\n"
             f"- {gh}\n"
             f"- Credentials attached to this sandbox (environment variable names): {', '.join(names) or 'none'}.\n"
             "- Tools installed include git, gh, curl, python3 and Chromium; install anything else with apt-get or pip."
         )
+
+    def add_state(self):
+        """Puts what changed since the last note on the newest message, where it stays."""
+        newest = self.messages[-1]
+        if "state" in newest:
+            return  # already sent: this is a second try
+        known = {}
+        for m in self.messages:
+            known.update(m.get("state", {}))
+        state = {"now": self.now(), "setup": self.setup()}
+        newest["state"] = {k: v for k, v in state.items() if known.get(k) != v}
+
+    def drop_thinking(self):
+        """Removes all thinking from the history; False when there was none."""
+        found = False
+        for m in self.messages:
+            if isinstance(m["content"], list):
+                kept = [b for b in m["content"] if b.get("type") not in ("thinking", "redacted_thinking")]
+                found = found or len(kept) < len(m["content"])
+                m["content"] = kept
+        return found
 
     def for_model(self):
         """The history as sent: screenshots older than the last one become a note, to keep requests small."""
@@ -370,11 +402,15 @@ class Chat:
         out = []
         for i, m in enumerate(self.messages):
             if i != last_image and self.has_image(m):
-                m = {"role": m["role"], "content": [
+                m = {**m, "content": [
                     {**c, "content": "[screenshot shown earlier]"} if c.get("type") == "tool_result" and isinstance(c.get("content"), list) else c
                     for c in m["content"]
                 ]}
-            out.append(m)
+            content = m["content"]
+            if m.get("state"):
+                blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+                content = blocks + [{"type": "text", "text": STATE + "".join(m["state"].values())}]
+            out.append({"role": m["role"], "content": content})
         return out
 
     @staticmethod
@@ -414,7 +450,7 @@ class Chat:
         os.replace(tmp, HISTORY_FILE)
 
     def without_images(self):
-        return [m if not self.has_image(m) else {"role": m["role"], "content": [
+        return [m if not self.has_image(m) else {**m, "content": [
             {**c, "content": "[screenshot]"} if c.get("type") == "tool_result" and isinstance(c.get("content"), list) else c
             for c in m["content"]]} for m in self.messages]
 
